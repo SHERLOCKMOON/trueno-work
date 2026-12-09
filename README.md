@@ -24,6 +24,18 @@ npm start                     # http://localhost:8787
 第一次打开首页会看到一个内置的「习惯打卡」示例项目（`server/seed.mjs`），点进去就能体验预览 / 版本 / 发布，
 不用先等一次生成。
 
+**部署到公网（阿里云轻量 / 任何有 Docker 或 Node 22 的 Linux）**：
+
+```bash
+node scripts/deploy.mjs root@<公网IP>              # 有 docker compose：compose build + up（容器内构建）
+node scripts/deploy.mjs root@<公网IP> --no-docker  # 兜底：宿主机 npm ci + build + nohup
+```
+
+脚本会先跑 `scan:secrets` 闸门、要求工作区干净、把 `.env` 单独 scp（key 不进 tar / 命令行 / 日志），
+远端原子换目录、等 health、最后**从本机走公网 IP** 验证 `/api/health` 和 `/`。
+公网不通而远端 localhost 通 → 去阿里云控制台「防火墙」放行 TCP 8787（轻量服务器默认只开 22/80/443）。
+细节见 `scripts/deploy.mjs` / `scripts/deploy-remote.sh` 头部注释。
+
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
 ```bash
@@ -101,8 +113,12 @@ server/        后端（见架构图）
 web/           React SPA（App / hooks / api / components×7）
 scripts/
   check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
+  key-leak-scan.mjs  推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
   e2e-browser.mjs    无头 Chrome CDP 验收（48 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
-Dockerfile / docker-compose.yml   阿里云部署用
+  build.mjs          vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
+  deploy.mjs         本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
+  deploy-remote.sh   远端侧：探 docker → compose 或裸 node，原子换目录，等 health
+Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像构建未实测，--no-docker 是兜底）
 .env.example
 ```
 
