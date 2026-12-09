@@ -31,7 +31,10 @@ const TOOL_ROLE: Record<string, { role: Role; label: string; designMode?: boolea
   edit: { role: 'engineer', label: '编辑', designMode: true },
   read: { role: 'engineer', label: '读取', designMode: true },
   validate_app: { role: 'qa', label: '校验' },
-  finish_turn: { role: 'pm', label: '收尾' },
+  // finish_turn 归工程师而不是产品经理：它不是"计划"，是写完码的那个人交活（"改好了 X"）。
+  // 以前借 pm 的身份，结果 edit 轮（没有计划卡）末尾还是冒出一张橙色的"产品经理 · 收尾"——
+  // 真浏览器实测抓到：eng, eng, eng, qa, qa, pm——用户会以为"改个按钮颜色"又走了首建的仪式。
+  finish_turn: { role: 'engineer', label: '收尾' },
   report_plan: { role: 'pm', label: '计划' },
 };
 

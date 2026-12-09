@@ -304,9 +304,11 @@ App
 | build 提示词字节不变 | `SYSTEM_PROMPT = SYSTEM_PROMPT_BASE` | 已有行为零回归：加模式前的 e2e 全部继续有效 |
 | 顺序与结束 | `SYSTEM_PROMPT` 末尾 `Available tools: … Nothing else.`；越界工具 → `toolViolation` | 与工具白名单 `AGENT_TOOLS` 是两道独立的闸 |
 
-**实测**（`scripts/probe-save-edit.mjs`）：edit 轮 10.0s、0 个计划事件；build 轮 53.0s。
+**实测**（`scripts/probe-save-edit.mjs`，REST）：edit 轮 10.0s、0 个计划事件；build 轮 53.0s。**真浏览器**（`scripts/e2e-edit-turn.mjs`，10 项）：说"把按钮背景色改成橙色" → 4.5s 出版本 2，活动卡序列 `eng, eng, eng, qa, qa, eng`，没有 pm / arch 计划卡，`styles.css` 里真的出现 `#f97316`，刷新后回放一致。
 
-**否决**：让 agent 自己决定走不走五步（它倾向走完，因为提示词写着"必须"）；两份完整提示词（其余段会漂移）。
+**浏览器实测顺带抓到的一个 UX 缺陷**：服务端 edit 轮确实是 0 个计划事件，但页面上仍冒出一张橙色"产品经理 · 收尾"——`finish_turn` 在 `ActivityCard.tsx` 的 `TOOL_ROLE` 里借的是 pm 的身份。改成归工程师（"写完码的人交活"），五个角色的集合不变。REST 探针看事件计数看不到这种"角色错位"，只有看渲染结果才发现。
+
+**否决**：让 agent 自己决定走不走五步（它倾向走完，因为提示词写着"必须"）；两份完整提示词（其余段会漂移）；为 `finish_turn` 加第六个角色（五个角色是产品概念，在文档、角色色、e2e 里都有引用；"收尾"不配一个新身份）。
 
 #### §11.3 皮肤与外观：令牌 + 闸门
 
