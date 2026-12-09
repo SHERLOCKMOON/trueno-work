@@ -6,7 +6,7 @@ import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId, isAppFile, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
 import { classifyIntent, guardReply, answerQuestion, turnMode } from './intent.mjs';
 import { validateApp } from './validate.mjs';
-import { renderPublicPage } from './publish.mjs';
+import { renderPublicPage, renderPublicApp } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
 
 // 工作区跟着数据库所在目录走（db.mjs 是数据目录的唯一真相：读 ATOMS_DATA_DIR / ATOMS_DB_PATH）。
@@ -370,7 +370,8 @@ publicRouter.get('/view/:slug', async (req, res) => {
   const n = Number(req.query.n) || p.current_version;
   const v = await db.getVersion(p.id, n);
   if (!v) return res.status(404).send(renderPublicPage('Not found', 'This app has no published version.'));
-  res.type('html').send(renderApp(v.files, { projectId: p.id, mode: 'public' }));
+  // 公开页 = 应用本身 + 右下角署名条（shadow DOM，应用样式影响不到）。预览 / 缩略图不带署名：那是作者自己的工作台。
+  res.type('html').send(renderPublicApp(renderApp(v.files, { projectId: p.id, mode: 'public' })));
 });
 
 export function workDir(projectId) {

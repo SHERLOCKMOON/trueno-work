@@ -31,7 +31,7 @@
 | `server/validate.mjs` | QA 规则：能不能在浏览器跑起来的最低门槛 | `validateApp` | — |
 | `server/db.mjs` | 唯一数据入口：SQLite 四张表 | 项目/版本/消息/KV 的 async 函数、`DB_PATH` | `node:sqlite` |
 | `server/seed.mjs` | 首次启动写入 showcase 成品与需求模板 | `seedIfNeeded` `SHOWCASE` `TEMPLATES` | `db` |
-| `server/publish.mjs` | 公开页的**失败态**外壳（未找到 / 无发布版本），纯静态不依赖前端资源 | `renderPublicPage` | — |
+| `server/publish.mjs` | 公开页的**平台层**：右下角署名条（`renderCreditBar`，shadow DOM）+ 失败态外壳（未找到 / 无发布版本）。服务端唯一一处品牌文案 | `renderPublicApp` / `renderPublicPage` / `BRAND` | — |
 | `web/App.tsx` | hash 路由 + 工作台骨架 + 发布/还原 + 手动存版后不跳预览 | `App` | 全部组件 |
 | `web/hooks.ts` | `useProject`：SSE 事件的归约器，前端唯一状态源 | `useProject` `Activity` `LiveTurn` | `api` |
 | `web/api.ts` | `/api` 调用封装 + SSE 读取 | `api` | — |
@@ -332,6 +332,26 @@ App
 
 **没证明的一点**：首屏脚本"无闪屏"是**结构性论证**（同步内联、早于样式表），没有录帧测量。
 
+#### §11.4 公开页署名条：为什么是 shadow DOM + 宿主内联 `!important`
+
+**背景**：`/view/<slug>` 是访客看到的页面——它是生成的应用本身，此前没有任何"这是 TruenoWork 做的"的痕迹，404 页还叫旧名 Atoms Demo。署名条属于"对外展示面"。
+
+**决定**（`server/publish.mjs` 的 `renderCreditBar`，由 `routes.mjs` 的 `/view/:slug` 经 `renderPublicApp` 追加；预览与缩略图**不带**——那是作者自己的工作台）：
+
+| 层 | 做法 | 为什么 |
+|---|---|---|
+| 宿主元素 | 单个 `<div id="__tw_credit">`，**每一条**样式都是内联 `!important`（`all:initial` / `position:fixed` / `right/bottom:14px` / `z-index:2147483647` …） | 宿主是 `body` 的直接子元素，应用里的 `body>*:not(h1){display:none!important}` 照样命中它。**浏览器实测抓到过**：第一版只写了普通内联样式，宿主 `display:none`、尺寸 0×0——样式表里的 `!important` 赢过内联普通声明；内联 `!important` 是作者样式里最高的一级 |
+| 内容 | `attachShadow({mode:'open'})`，`<a>` + 内部 `<style>` 全在 shadow 里 | 挡住 `* { color:transparent }` 这类通配规则；验收里往 shadow 里临时插一个 `<p>`，`display` 仍是 `block` |
+| 位置 | 右下角悬浮胶囊，`href="/"`、`target="_blank" rel="noopener"` | 不抢应用视觉中心；不贴底整条（会盖住应用自己的底栏）；新标签打开首页，访客不丢应用 |
+| 退化 | `@media print { :host { display:none } }` | 打印访客的应用不该带平台广告 |
+| 品牌文案 | `publish.mjs` 顶部 `BRAND` / `TAGLINE` 常量 | 服务端唯一一份；不读 `web/brand.ts`（TS）也不读 `web/dist`——那会让 server 启动依赖前端构建产物 |
+
+**验收**：`npm run probe:publish`（24 项，纯 REST：署名在公开页、不在预览、404 带品牌、`?n=` 钉旧版）+ `npm run e2e:credit`（15 项，真 Chrome + **敌意 CSS**：确认敌意规则确实生效，再确认署名条 247×28 可见、贴右下 14px、字色不透明、390 宽视口内不溢出）。HTML 字符串断言抓不到"宿主被藏"这一类——所以两条都要。
+
+**否决**：往 `body` 里塞带 class 的 `<div>`（应用全局规则一定波及）；用 `<iframe>` 当署名条（多一个文档实例，为一个胶囊不值）；贴底整条横幅（盖应用底栏）；把署名做成可关闭的（访客页面上的平台署名不是作者 UI，不做关闭按钮——要无署名就不发布）。
+
+**没做**：署名条的"关闭 / 换位置"配置；发布记录表（见 §12）。
+
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|
 | agent 的行为规范 | `kernel.mjs` 的 `SYSTEM_PROMPT` | 提示词是一段文本，不散落在路由里 |
@@ -370,13 +390,14 @@ App
 
 | 缺口 | 竞品 | 处置 |
 |---|---|---|
-| 选元素 → 源码定位 | Atoms / Lovable / v0 | **已做**：`PreviewPane` 选取模式，选中元素带路径发起 design 轮 |
+| 选元素 → 设计师轮 | Atoms / Lovable / v0 | **已做**：`PreviewPane` 选取模式，选中元素带路径发起 design 轮（走的也是 edit 提示） |
 | 在线改代码并存为新版本 | v0 / Lovable / DSH | **已做**（§11.1）：只读是当下最常被问到的缺口 |
 | 简单修改不必走完整五步 | — | **已做**（§11.2）：edit 轮 10s vs build 53s |
 | 两套皮肤 × 明暗 | — | **已做**（§11.3）：令牌 + 对比度闸门 |
 | 首页缩略图 | Atoms / Lovable | **已做**：iframe 实时渲染 `mode:'thumb'`（静态截图被否决，见 §12 #12） |
-| 发布页署名 | Atoms / Lovable | **做**：属于"展示面" |
+| 发布页署名 | Atoms / Lovable | **已做**（§11.4）：shadow DOM + 宿主内联 `!important` |
 | 竞速模式（多方案择优） | Atoms Race | **做**：属于"agent 能力" |
+| 选中元素 → 源码行定位 | Atoms / Lovable | 未做：目前只把元素喂给 agent，由它自己找；要做需把 `cssPath` 映射回文件 + 行号 |
 | 域名 / 下线 / GitHub 同步 | 三家都有 | 不做：依赖外部服务，部署由他人负责 |
 | 后端 / DB / 鉴权 / 支付生成 | 三家都有 | 不做：产物定位是静态页面 |
 | 账号、协作、评论 | Lovable / v0 | 不做：见 §10 |

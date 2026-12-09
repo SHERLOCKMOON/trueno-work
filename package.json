@@ -22,7 +22,9 @@
     "check:contrast": "node scripts/check-contrast.mjs && node scripts/check-contrast.mutations.mjs",
     "probe:save": "node scripts/probe-save-edit.mjs",
     "e2e:save": "node scripts/e2e-save-edit.mjs",
-    "e2e:theme": "node scripts/e2e-theme.mjs"
+    "e2e:theme": "node scripts/e2e-theme.mjs",
+    "e2e:credit": "node scripts/e2e-credit.mjs",
+    "probe:publish": "node scripts/probe-publish.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-coding-agent": "0.73.1",

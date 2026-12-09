@@ -63,6 +63,8 @@ npm run probe:save           # 25 项：手动存版 API（400 / 422 / 409 / 落
 npm run e2e:save             # 30 项：真浏览器在线编辑（改 → 存 → 版本 +1 → 不跳预览 → agent 下一轮基于手改）
 npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描；再跑 6 种缺陷注入，每种必须恰好抓到一次
 npm run e2e:theme            # 13 项：真浏览器四组合（两皮肤 × 明暗）计算样式、刷新保持、脏值回默认、顶栏不溢出
+npm run probe:publish        # 24 项：公开页署名条契约（在 /view 上、不在预览上、404 带品牌、?n= 钉旧版）——纯 REST 不调模型
+npm run e2e:credit           # 15 项：真 Chrome + 敌意全局 CSS，证明署名条宿主没被藏、字色没被置透明、手机视口不溢出
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
 node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 7 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
 ```
@@ -85,7 +87,7 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
 | 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复只移动当前指针并把文件写回工作区，不新建版本；旧版本行从不删除，历史不丢） | API |
 | 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
-| 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
+| 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器；右下角带平台署名条（shadow DOM，应用样式影响不到） | e2e「public page reachable」；`probe:publish` 24 + `e2e:credit` 15 |
 | 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
 | 产物设计规范 | 系统提示里 6 条可执行规则（底色 / 字体栈 / 白卡 / 单一强调色 / hover+active+空状态+过渡 / 禁 emoji 图标+`alert()`），A/B 同一 prompt 各 2 次：旧提示 5/9、4–6 波动 → 新提示 8/9、8–8 稳定 | 见 §4 两条取舍的数字 |
 | 安全边界 | agent 的工具集是硬白名单 `read / write / edit` + 三个自定义工具，**不含 bash**（`createAgentSession({ tools })`）；这道边界曾经失效过——传了 pi SDK 不认的参数名 `allowedToolNames`，被静默丢弃，e2e 全绿但 agent 实际有 bash——现在的检查分两层：**声明层** `npm run check`（进程内断言 registry == 白名单）+ e2e 末尾断言 `/api/health` 报的工具集 == 白名单；**能力层** `npm run probe:tools`：真发请求，断言越界的零工具调用、干净的需求放行后 pi 会话**实际暴露**的工具集 == 白名单（health 的 `tools` 只是"上次暴露了什么"的声明，新起服务上是 `null`，不能当能力证据）。意图门卫是额外一层（省 token、防误操作），不是边界本身。生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | `npm run check` + `probe:tools` 29/29 + e2e「live server exposes exactly the agent tool allowlist (no bash)」+「source verified」 |
