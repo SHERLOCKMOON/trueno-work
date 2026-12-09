@@ -3,6 +3,8 @@ node_modules/
 
 # build output
 web/dist/
+# esbuild 临时目录（scripts/build.mjs 把 TEMP 指到这里，绕开 DSH 托管 Temp 的句柄竞争）
+.tmp-esbuild/
 
 # runtime data (never commit)
 data/

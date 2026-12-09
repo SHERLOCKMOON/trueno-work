@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node --no-warnings=ExperimentalWarning --watch server/index.mjs",
     "dev:web": "vite --config web/vite.config.ts",
-    "build": "vite build --config web/vite.config.ts",
+    "build": "node scripts/build.mjs",
     "start": "node --no-warnings=ExperimentalWarning server/index.mjs",
     "check": "node scripts/check-syntax.mjs",
     "e2e": "node --no-warnings=ExperimentalWarning scripts/e2e-browser.mjs"

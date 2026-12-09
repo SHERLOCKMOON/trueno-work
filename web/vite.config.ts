@@ -10,7 +10,9 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: `${__dirname}/dist`,
-    emptyOutDir: true,
+    // 不让 Vite 在 transform 之前清空 dist：失败时线上产物要原地不动。
+    // 旧 hash 产物的清理由 scripts/build.mjs 在构建成功后做。
+    emptyOutDir: false,
   },
   server: {
     port: 5173,
