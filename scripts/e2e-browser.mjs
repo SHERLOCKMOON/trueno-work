@@ -67,8 +67,10 @@ const makeProbeProject = async () => {
   const p = await db.createProject({ name: 'e2e 桥探针', prompt: 'x' });
   created.push(p.id);
   await db.addVersion({ projectId: p.id, summary: 'probe', model: 'probe', durationMs: 1, validation: { ok: true, errors: [] }, files: {
-    'index.html': `<!doctype html><html><head><meta charset="utf-8"></head><body><h1>probe</h1>
-<script>localStorage.setItem('bridge:boot', 'at-boot-' + Date.now()); var n = 0; setInterval(function () { n++; localStorage.setItem('bridge:tick', String(n)); }, 300);</script></body></html>`,
+    'index.html': `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif}h1{margin:0;padding:8px 12px;font-size:14px}#pick-me{display:block;margin:0;width:100%;height:140px;border:0;background:#eee;font-size:16px;cursor:pointer}</style></head><body><h1>probe</h1>
+<button id="pick-me" type="button">选中我</button>
+<script>localStorage.setItem('bridge:boot', 'at-boot-' + Date.now()); var n = 0; setInterval(function () { n++; localStorage.setItem('bridge:tick', String(n)); }, 300);
+document.getElementById('pick-me').addEventListener('click', function(){ localStorage.setItem('bridge:clicked', 'yes'); });</script></body></html>`,
   } });
   await db.setProjectStatus(p.id, 'idle');
   await db.kvSet(p.id, 'bridge:pre', 'inline-ok');
@@ -133,6 +135,53 @@ try {
   const pv = await (await fetch(`${BASE}/api/projects/${probe.id}/preview`)).text();
   check(/var mem = \{[^\n]*"bridge:boot"/.test(pv), 'preview HTML inlines the persisted KV (next load hydrates from it)');
   await shot('05-bridge');
+
+  // ---- 3b. 可视化选取：父页按钮 → postMessage 进 iframe → 鼠标点穿 iframe → atoms:pick 回父页 → chip → 随 prompt 发出 ----
+  // iframe 是 opaque origin，CDP 不给它 execution context，所以只能用 Input.dispatchMouseEvent 按顶层坐标点击（事件会穿到 iframe 里）。
+  // 不能一次性 click：App 在路由切换时先 setProject(null) 渲染"加载中…"，整个工作台（含 .pick-toggle）要等
+  // GET /projects/:id + /files 两个请求回来才重新挂载。L123 的 waitFor 只保证 iframe 已加载，两者之间按钮可能再次短暂不在 DOM
+  // （旧 load() 晚到 / 服务端刚收尾时这两个 GET 偶尔变慢）。等它出现且 !disabled 再点。
+  const pickToggleReady = `(() => { const b = document.querySelector('.pick-toggle'); return !!b && !b.disabled; })()`;
+  const pickToggleState = `(() => { const b = document.querySelector('.pick-toggle'); const f = document.querySelector('iframe[title=app-preview]'); return { hash: location.hash, projectName: document.querySelector('.project-name')?.textContent ?? null, pickToggle: b ? { disabled: b.disabled, cls: b.className } : 'NOT IN DOM', centerMsg: document.querySelector('.center-msg')?.textContent ?? null, previewActionsHtml: document.querySelector('.preview-actions')?.innerHTML.slice(0, 300) ?? 'NO .preview-actions', iframe: f ? { cls: f.className, srcdocLen: (f.srcdoc || '').length, hasProbe: (f.srcdoc || '').includes('bridge:boot') } : 'NO IFRAME' }; })()`;
+  const pickToggleOk = await waitFor(pickToggleReady, 'pick-toggle present & enabled', 15000);
+  const pickToggleClicked = pickToggleOk && await click(`b.classList.contains('pick-toggle')`);
+  // 失败才 dump 完整现场：按钮在不在 DOM、是不是"加载中…/加载失败"把整个工作台卸了、iframe 是不是探针的、hash 是谁
+  if (!pickToggleClicked) log('DIAG pick-toggle click failed:', JSON.stringify(await evaluate(pickToggleState), null, 2));
+  check(pickToggleClicked, 'clicked 选取 toggle', JSON.stringify(await evaluate(`[...document.querySelectorAll('.preview-actions button')].map(b => b.className + '|' + b.textContent + '|' + b.disabled)`)));
+  check(await waitFor(`document.querySelector('.pick-toggle.active') !== null && document.querySelector('.preview-hint').textContent.includes('Esc')`, 'pick mode on', 5000), 'pick mode on (button active + hint)');
+  // 先 hover（触发 mousemove → 高亮框出现），再点击。探针按钮占满 iframe 顶部（y≈34..174，见 makeProbeProject 的样式），
+  // 坐标落点无歧义；若仍选到 body 说明是事件派发问题而非坐标问题。
+  const btnBox = await evaluate(`(() => { const fr = document.querySelector('iframe[title=app-preview]').getBoundingClientRect(); return { x: fr.left + 200, y: fr.top + 100 }; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: btnBox.x, y: btnBox.y });
+  await sleep(150);
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: btnBox.x, y: btnBox.y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: btnBox.x, y: btnBox.y, button: 'left', clickCount: 1 });
+  check(await waitFor(`document.querySelector('.pick-chip') !== null`, 'pick chip appears', 5000), 'pick chip appears after clicking element in iframe');
+  const chip = await evaluate(`(() => { const c = document.querySelector('.pick-chip'); return c ? { tag: c.querySelector('.pick-chip-tag')?.textContent, path: c.querySelector('code')?.textContent, text: c.querySelector('.pick-chip-text')?.textContent } : null; })()`);
+  log('pick chip', JSON.stringify(chip));
+  check(chip?.path === 'body > #pick-me' && chip?.tag === '<button>' && chip?.text === '选中我', 'pick chip carries path/tag/text from iframe', JSON.stringify(chip));
+  check(await evaluate(`document.querySelector('.pick-toggle.active') === null`), 'pick mode exits after a pick (one-shot)');
+  // 选取态下 click 在捕获阶段被截住 → 应用自己的 click handler 不该跑 → KV 里不该有 bridge:clicked
+  await sleep(500);
+  const pkv2 = await getJson(`${BASE}/api/projects/${probe.id}/kv`);
+  check(!pkv2.kv['bridge:clicked'], 'pick click did NOT leak into app handler (preventDefault in capture phase)', JSON.stringify(pkv2.kv));
+  // 发送：prompt 应带 [选中元素 …] 前缀。探针项目没有真实模型往返也没关系——我们只验证服务端收到的 user 消息文本。
+  check(await typeInto('.composer textarea', '把这个按钮改成蓝色'), 'typed follow-up with chip');
+  check(await click(`b.classList.contains('btn-send')`), 'clicked 发送 with chip');
+  check(await waitFor(`document.querySelector('.pick-chip') === null`, 'chip cleared after send'), 'chip cleared after send');
+  // user 消息在 send 时就入库（见 hooks.ts / routes），等一下再读
+  const ts2 = Date.now();
+  let pickedMsg = null;
+  while (Date.now() - ts2 < 8000) {
+    const msgs = await getJson(`${BASE}/api/projects/${probe.id}`).catch(() => null);
+    const last = msgs?.messages?.at(-1);
+    if (last?.role === 'user') { pickedMsg = last; break; }
+    await sleep(300);
+  }
+  check(pickedMsg?.content?.text?.startsWith('[选中元素 <button> · body > #pick-me · 文本"选中我"]\n把这个按钮改成蓝色'), 'sent prompt carries [选中元素 …] prefix', JSON.stringify(pickedMsg?.content?.text));
+  // 探针项目的这一轮会真的去调模型（prompt 是随意文本）；为不浪费一轮生成，立刻停掉。
+  await click(`b.classList.contains('btn-stop')`);
+  await shot('06-pick');
   // 回到待办项目做发布验证（SPA 内切换项目：验证状态随 id 重置，不残留上一个项目的 iframe/版本）
   await evaluate(`location.hash = '#/p/${projectId}'`);
   check(await waitFor(`document.querySelectorAll('.versions li.version').length === 1 && document.querySelector('iframe[title=app-preview]').srcdoc.includes('bridge:boot') === false`, 'back to todo project'), 'back to todo project');

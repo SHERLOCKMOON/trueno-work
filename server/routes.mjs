@@ -272,7 +272,10 @@ function renderApp(files, { projectId, mode, kv }) {
  *  preview 模式（工作台 iframe，opaque origin 没有自己的 localStorage）：内存镜像 + postMessage 落到服务端 KV。
  *  KV 在渲染时内联（__KV__），app 启动就是正确状态——postMessage hydrate 永远晚于同步初始化脚本，会有竞态。
  *  public 模式（/view 顶层页）：不碰 localStorage——访客用的是浏览器自己的存储，各访客互不干扰，
- *  也绝不写回作者的 KV（否则任何人打开链接都能篡改作者数据）。 */
+ *  也绝不写回作者的 KV（否则任何人打开链接都能篡改作者数据）。
+ *
+ *  选取层（visual edit）：父页发 atoms:pick:start 后进入"点选"态，点击元素 → 回 atoms:pick（元素路径 + 文本片段），
+ *  父页把它作为上下文交给 agent。只能放在这里：iframe 是 opaque origin，父页拿不到它的 DOM；也收不到 CDP 的 execution context。 */
 function renderBootstrap() {
   return `(function(){
   var MODE = '__MODE__';
@@ -289,5 +292,62 @@ function renderBootstrap() {
     get length(){ return Object.keys(mem).length; }
   };
   try { Object.defineProperty(window, 'localStorage', { value: LS, configurable: true }); } catch(e) { window.localStorage = LS; }
+
+  // ---- 可视化选取 ----
+  var picking = false, hl = null;
+  function cssPath(el){
+    if (!(el instanceof Element)) return '';
+    var parts = [];
+    while (el && el.nodeType === 1 && el !== document.body && parts.length < 6) {
+      var sel = el.tagName.toLowerCase();
+      if (el.id) { sel = '#' + el.id; parts.unshift(sel); break; }
+      if (el.className && typeof el.className === 'string') {
+        var cls = el.className.trim().split(/\\s+/).filter(function(c){ return c && c.indexOf('atoms-pick') !== 0; }).slice(0, 2);
+        if (cls.length) sel += '.' + cls.join('.');
+      }
+      var parent = el.parentElement;
+      if (parent) {
+        var sib = parent.children, same = 0, idx = 0;
+        for (var i = 0; i < sib.length; i++) { if (sib[i].tagName === el.tagName) { same++; if (sib[i] === el) idx = same; } }
+        if (same > 1) sel += ':nth-of-type(' + idx + ')';
+      }
+      parts.unshift(sel);
+      el = parent;
+    }
+    return 'body' + (parts.length ? ' > ' + parts.join(' > ') : '');
+  }
+  function describe(el){
+    var text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+    var attrs = [];
+    if (el.placeholder) attrs.push('placeholder="' + el.placeholder + '"');
+    if (el.getAttribute('aria-label')) attrs.push('aria-label="' + el.getAttribute('aria-label') + '"');
+    return { type: 'atoms:pick', path: cssPath(el), tag: el.tagName.toLowerCase(), text: text, attrs: attrs.join(' ') };
+  }
+  function ensureHl(){
+    if (hl) return hl;
+    hl = document.createElement('div'); hl.className = 'atoms-pick-hl';
+    hl.style.cssText = 'position:fixed;pointer-events:none;border:2px solid #6c8cff;background:rgba(108,140,255,.15);border-radius:4px;z-index:2147483647;transition:all .06s;display:none';
+    (document.body || document.documentElement).appendChild(hl);
+    return hl;
+  }
+  function move(e){
+    var el = e.target; if (!el || el === hl || !el.getBoundingClientRect) return;
+    var r = el.getBoundingClientRect(), h = ensureHl();
+    h.style.display = 'block'; h.style.left = r.left + 'px'; h.style.top = r.top + 'px'; h.style.width = r.width + 'px'; h.style.height = r.height + 'px';
+  }
+  function click(e){
+    e.preventDefault(); e.stopPropagation();
+    var el = e.target; if (!el || el === hl) return;
+    try{ parent.postMessage(describe(el), '*'); }catch(_){}
+    stop();
+  }
+  function key(e){ if (e.key === 'Escape') stop(); }
+  function start(){ if (picking) return; picking = true; document.addEventListener('mousemove', move, true); document.addEventListener('click', click, true); document.addEventListener('keydown', key, true); document.documentElement.style.cursor = 'crosshair'; }
+  function stop(){ if (!picking) return; picking = false; document.removeEventListener('mousemove', move, true); document.removeEventListener('click', click, true); document.removeEventListener('keydown', key, true); if (hl) hl.style.display = 'none'; document.documentElement.style.cursor = ''; }
+  window.addEventListener('message', function(e){
+    var d = e.data; if (!d) return;
+    if (d.type === 'atoms:pick:start') start();
+    else if (d.type === 'atoms:pick:stop') stop();
+  });
 })();`;
 }

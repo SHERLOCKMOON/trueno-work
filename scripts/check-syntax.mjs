@@ -51,11 +51,23 @@ if (isMain) {
 
 /**
  * 一次扫描，把注释和字符串/模板串的内容抹掉，保留换行（行号不变）。
- * 状态机：normal | line | block | single | double | template。正则字面量不识别（本项目里没有含中文的正则）。
+ * 状态机：normal | line | block | single | double | template | regex。
+ * 正则字面量必须识别：`/<a href=["']x["']>/` 里的引号不是字符串起点，不识别会让状态漂移到后面几百行，
+ * 把合法注释里的中文当成"代码里的非 ASCII"误报（2026-12-09 在 routes.mjs 上踩过）。
+ * 判定 `/` 是正则起点：前一个非空白字符允许正则开头（`(` `,` `=` `:` `[` `!` `&` `|` `?` `{` `}` `;` 或行首/return）。
+ * 这是启发式，但对"不含除法的本项目代码"足够；误判除法为正则会吞掉一截代码 → 表现为漏报而非误报，可接受。
  */
 export function stripStringsAndComments(src) {
   let out = '';
   let state = 'normal';
+  const lastSig = () => {
+    for (let j = out.length - 1; j >= 0; j--) {
+      const ch = out[j];
+      if (ch === '\n' || ch === ' ' || ch === '\t') continue;
+      return ch;
+    }
+    return '';
+  };
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     const n = src[i + 1];
@@ -67,6 +79,11 @@ export function stripStringsAndComments(src) {
         if (c === "'") { state = 'single'; out += "''"; continue; }
         if (c === '"') { state = 'double'; out += '""'; continue; }
         if (c === '`') { state = 'template'; out += '``'; continue; }
+        if (c === '/') {
+          // 正则起点（前面是运算符/括号/行首/return）。out 的末尾可能带换行或空白，要看最后一个有意义的字符。
+          const ls = lastSig();
+          if (ls === '' || '[(,=:[!&|?{};'.includes(ls) || /\breturn$/.test(out)) { state = 'regex'; out += '//'; continue; }
+        }
         out += c;
         break;
       case 'line':
@@ -85,6 +102,11 @@ export function stripStringsAndComments(src) {
       case 'template':
         if (c === '\\') i++;
         else if (c === '`') state = 'normal';
+        break;
+      case 'regex':
+        if (c === '\\') i++;
+        else if (c === '/') state = 'normal';
+        else if (c === '\n') state = 'normal'; // 正则不能跨行，遇到换行说明判错了，退回
         break;
     }
   }

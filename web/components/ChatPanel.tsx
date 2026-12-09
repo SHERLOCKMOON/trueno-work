@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../types';
 import type { LiveTurn } from '../hooks';
 import { ActivityCard } from './ActivityCard';
+import type { PickedElement } from './PreviewPane';
 
 type Props = {
   projectName: string;
@@ -12,6 +13,9 @@ type Props = {
   onSend: (text: string) => void;
   onStop: () => void;
   onRename: (name: string) => void;
+  /** 用户在预览里点选的元素（附在下次发送的 prompt 里）；null = 没有 */
+  picked: PickedElement | null;
+  onClearPick: () => void;
 };
 
 function fmtTime(ts: number) {
@@ -19,7 +23,15 @@ function fmtTime(ts: number) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function ChatPanel({ projectName, messages, live, running, onSend, onStop, onRename }: Props) {
+/** 把元素描述压成一行、agent 能直接 grep 的上下文 */
+export function pickContext(el: PickedElement): string {
+  const bits = [`<${el.tag}>`, el.path];
+  if (el.attrs) bits.push(el.attrs);
+  if (el.text) bits.push(`文本"${el.text}"`);
+  return `[选中元素 ${bits.join(' · ')}]`;
+}
+
+export function ChatPanel({ projectName, messages, live, running, onSend, onStop, onRename, picked, onClearPick }: Props) {
   const [text, setText] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
@@ -44,8 +56,10 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
   const submit = () => {
     const t = text.trim();
     if (!t || running) return;
-    onSend(t);
+    // 选中元素作为前缀而不是拼进用户文本：用户气泡里只显示他打的话，元素上下文由 agent 消费。
+    onSend(picked ? `${pickContext(picked)}\n${t}` : t);
     setText('');
+    onClearPick();
   };
 
   // 把 DB 消息渲染成列表；连续 event 消息合并为一张活动卡组（回放）
@@ -104,6 +118,14 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
       </div>
 
       <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        {picked && (
+          <div className="pick-chip">
+            <span className="pick-chip-tag">&lt;{picked.tag}&gt;</span>
+            <code>{picked.path}</code>
+            {picked.text && <span className="pick-chip-text">{picked.text}</span>}
+            <button type="button" className="pick-chip-x" onClick={onClearPick} title="移除">×</button>
+          </div>
+        )}
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}

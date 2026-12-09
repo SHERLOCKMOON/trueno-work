@@ -108,10 +108,18 @@ a { color: var(--arch); text-decoration: none; }
 .inline-errors { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--bad); }
 .bubble.streaming .bubble-text::after { content: '▍'; color: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { to { opacity: 0; } }
-.composer { border-top: 1px solid var(--line); padding: 10px; display: flex; gap: 8px; align-items: flex-end; }
+.composer { border-top: 1px solid var(--line); padding: 10px; display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .composer textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; outline: 0; background: var(--bg); font-size: 13px; }
 .composer textarea:focus { border-color: var(--ink-3); background: #fff; }
 .composer textarea:disabled { opacity: .6; }
+/* 选取元素 chip：独占一行（flex-basis:100%），和 textarea 同色系但带强调色左边框，表明"附加上下文" */
+.pick-chip { flex-basis: 100%; display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 8px; border-radius: 6px; background: rgba(108,140,255,.08); border: 1px solid rgba(108,140,255,.35); border-left: 3px solid #6c8cff; color: var(--ink-2); min-width: 0; }
+.pick-chip-tag { font-family: var(--mono); color: #6c8cff; font-weight: 700; flex-shrink: 0; }
+.pick-chip code { font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.pick-chip-text { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 2; }
+.pick-chip-x { margin-left: auto; flex-shrink: 0; border: 0; background: transparent; color: var(--ink-3); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.pick-chip-x:hover { color: var(--bad); }
+.pick-toggle.active { background: rgba(108,140,255,.15); color: #3d5fe0; }
 .thinking { display: inline-flex; gap: 4px; padding: 8px 12px; }
 .thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: pulse 1.2s ease-in-out infinite; }
 .thinking span:nth-child(2) { animation-delay: .2s; }

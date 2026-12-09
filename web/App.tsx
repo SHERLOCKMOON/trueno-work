@@ -9,6 +9,7 @@ import { PreviewPane } from './components/PreviewPane';
 import { FileTree } from './components/FileTree';
 import { VersionList } from './components/VersionList';
 import { PublishDialog } from './components/PublishDialog';
+import type { PickedElement } from './components/PreviewPane';
 import type { Version } from './types';
 
 function parseHash(): { view: 'home' } | { view: 'project'; id: string } {
@@ -25,7 +26,10 @@ export function App() {
   }, []);
   return (
     <ErrorBoundary>
-      {route.view === 'home' ? <ProjectList onOpen={(id) => { location.hash = `/p/${id}`; }} /> : <Workbench id={route.id} />}
+      {/* key={route.id}：同一位置的 <Workbench> 换 id 时若不 remount，上一个项目晚到的 load()（send 收尾的
+          setTimeout(load, 400)）会把它的 project/messages 写进当前项目的工作台——名字、版本号、可发布版本全是别人的。
+          remount 让旧实例的 setState 落在已卸载组件上被 React 丢弃；顺带清掉不该跨项目的选取 chip。 */}
+      {route.view === 'home' ? <ProjectList onOpen={(id) => { location.hash = `/p/${id}`; }} /> : <Workbench key={route.id} id={route.id} />}
     </ErrorBoundary>
   );
 }
@@ -35,6 +39,10 @@ function Workbench({ id }: { id: string }) {
   const [versions, setVersions] = useState<Version[]>([]);
   const [publishing, setPublishing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // 可视化选取：picked 是"点中但还没随 prompt 发出"的元素；picking 是预览是否处于点选态。
+  // 两者分开：点中后退出点选态，但 chip 留在输入框上直到发送/移除。
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<PickedElement | null>(null);
   const currentVersion = project?.current_version ?? 0;
 
   // 版本列表随 current_version 变化重拉（新一轮生成 / 恢复版本后都会变）
@@ -90,12 +98,18 @@ function Workbench({ id }: { id: string }) {
           onSend={send}
           onStop={stop}
           onRename={async (name) => { try { await api.renameProject(id, name); await reload(); } catch (e) { showToast((e as Error).message); } }}
+          picked={picked}
+          onClearPick={() => setPicked(null)}
         />
         <PreviewPane
           projectId={id}
           files={files}
           version={viewingVersion}
           currentVersion={currentVersion}
+          picking={picking}
+          onStartPick={() => setPicking(true)}
+          onCancelPick={() => setPicking(false)}
+          onPicked={(el) => { setPicked(el); setPicking(false); showToast('已选中元素，描述你想怎么改'); }}
           onError={showToast}
         />
         <aside className="panel side">
