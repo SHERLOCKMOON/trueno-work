@@ -106,16 +106,35 @@ try {
   check(await waitFor(`document.querySelector('.versions li.version') !== null`, 'version listed', 150000), 'version appears after run');
   const versionCount = await evaluate(`document.querySelectorAll('.versions li.version').length`);
   log('versions in list:', versionCount);
-  check(await waitFor(`document.querySelectorAll('.file-tabs button.file-tab').length >= 2`, 'file tabs populated'), 'file tabs populated');
+  // ---- 视图切换（对标 Atoms 的 Preview / Code / Assets）：默认预览 → 代码 → 素材 → 回预览
+  check(await evaluate(`document.querySelector('.stage-tab.active')?.textContent.trim() === '预览' && !!document.querySelector('iframe[title=app-preview]')`), 'default stage view is preview');
+  check(await click(`b.classList.contains('stage-tab') && b.textContent.includes('代码')`), 'clicked 代码 tab');
+  check(await waitFor(`document.querySelectorAll('.file-tabs button.file-tab').length >= 2`, 'file tabs populated'), 'file tabs populated (code view)');
   const fileNames = await evaluate(`[...document.querySelectorAll('.file-tabs button.file-tab')].map(e => e.textContent.trim())`);
   log('files:', JSON.stringify(fileNames));
-  await sleep(800);
+  check(await evaluate(`document.querySelector('.stage-tab.active')?.textContent.includes('代码') && !!document.querySelector('pre.code.full') && !document.querySelector('iframe[title=app-preview]')`), 'code view shows full code and hides preview');
+  const codeBox = await evaluate(`(() => { const p = document.querySelector('pre.code.full'); const r = p.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), lines: p.querySelectorAll('.line').length }; })()`);
+  log('code box', JSON.stringify(codeBox));
+  check(codeBox.w > 500 && codeBox.h > 300, 'code view uses the full center column (not a 300px rail)');
+  check(await click(`b.classList.contains('stage-tab') && b.textContent.includes('素材')`), 'clicked 素材 tab');
+  check(await waitFor(`!!document.querySelector('.stage-assets .empty-preview')`, 'assets empty state'), 'assets view shows honest empty state (no image files)');
+  check(await click(`b.classList.contains('stage-tab') && b.textContent.includes('预览')`), 'clicked 预览 tab');
+  check(await waitFor(`document.querySelector('iframe[title=app-preview]') !== null`, 'preview back'), 'preview iframe restored after switching back');
+  // 手机宽度：iframe 收窄到 390，内容不变
+  check(await click(`b.closest('.seg') !== null && b.textContent.trim() === '手机'`), 'clicked 手机 width');
+  check(await waitFor(`Math.round(document.querySelector('iframe[title=app-preview]').getBoundingClientRect().width) === 390`, 'iframe 390px', 5000), 'mobile width toggle narrows iframe to 390px');
+  check(await evaluate(`document.querySelector('.preview-device iframe').getBoundingClientRect().height > 200`), 'mobile iframe still has real height (not collapsed)');
+  check(await click(`b.closest('.seg') !== null && b.textContent.trim() === '桌面'`), 'clicked 桌面 width');
+  check(await waitFor(`Math.round(document.querySelector('iframe[title=app-preview]').getBoundingClientRect().width) > 600`, 'iframe back to desktop', 5000), 'desktop width restores full iframe');
+  await sleep(400);
   await shot('03-done');
 
   // ---- 3. 预览 iframe：真实渲染 + KV 桥 ----
   check(await waitFor(`document.querySelector('iframe[title=app-preview].loaded') !== null`, 'preview iframe loaded', 20000), 'preview iframe loads');
   const frameState = await evaluate(`(() => { const f = document.querySelector('iframe[title=app-preview]'); if (!f) return { iframe: false, previewHtml: document.querySelector('.preview-frame')?.innerHTML.slice(0, 200) }; const r = f.getBoundingClientRect(); return { iframe: true, cls: f.className, srcdocLen: (f.srcdoc || '').length, w: r.width, h: r.height }; })()`);
   log('iframe state', JSON.stringify(frameState));
+  // 守卫：视图容器重构曾让 iframe 高度塌成 0 而 .loaded 照样为真——必须查尺寸
+  check(frameState.iframe && frameState.w > 500 && frameState.h > 300, 'preview iframe has real size (not collapsed by layout)');
   const kvBefore = await getJson(`${BASE}/api/projects/${projectId}/kv`);
   log('kv before interaction:', JSON.stringify(kvBefore.kv));
   await shot('04-preview');
@@ -213,9 +232,11 @@ try {
   await send('Page.reload');
   check(await waitFor(`document.querySelector('.chat') !== null`, 'workbench after reload'), 'workbench survives reload');
   await sleep(800);
-  const replayed = await evaluate(`({ activity: document.querySelectorAll('.activity').length, versions: document.querySelectorAll('.versions li.version').length, files: document.querySelectorAll('.file-tabs button.file-tab').length, running: !!document.querySelector('.topbar .dot.running') })`);
+  // reload 前最后停在预览视图 → 视图选择持久化（sessionStorage），refresh 不丢
+  const replayed = await evaluate(`({ activity: document.querySelectorAll('.activity').length, versions: document.querySelectorAll('.versions li.version').length, view: document.querySelector('.stage-tab.active')?.textContent.trim(), running: !!document.querySelector('.topbar .dot.running') })`);
   log('after reload:', JSON.stringify(replayed));
-  check(replayed.activity > 0 && replayed.versions > 0 && replayed.files > 0, 'history replayed from DB');
+  check(replayed.activity > 0 && replayed.versions > 0, 'history replayed from DB');
+  check(replayed.view === '预览', 'stage view persisted across reload (preview)');
   check(!replayed.running, 'not re-running after reload (sessionStorage guard)');
   check(await waitFor(`document.querySelector('iframe[title=app-preview].loaded') !== null`, 'preview reloaded', 15000), 'preview reloads');
   await shot('07-reload');
@@ -309,6 +330,10 @@ try {
 
   log('console errors:', consoleErrors.length ? consoleErrors : 'none');
   check(consoleErrors.filter((e) => !/favicon/.test(e)).length === 0, 'no console errors');
+  // 生产进程实际交给模型的工具集必须等于白名单。这条断言的来历：allowedToolNames 曾被 pi SDK 静默丢弃，
+  // agent 跑了 20+ 次 bash 而所有 e2e 都绿——之前的测试只测"能生成"，没测"边界守住了"。
+  const health = await (await fetch(`${BASE}/api/health`)).json();
+  check(health.toolsOk === true, 'live server exposes exactly the agent tool allowlist (no bash)', JSON.stringify(health.tools));
   log(`\n=== ${results.filter((r) => r.ok).length}/${results.length} checks passed ===`);
 } catch (e) {
   log('E2E FAILED:', e.message);

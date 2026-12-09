@@ -4,7 +4,7 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as db from './db.mjs';
-import { runTurn, readWorkspace, seedWorkspace, sanitizeId } from './kernel.mjs';
+import { runTurn, readWorkspace, seedWorkspace, sanitizeId, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
@@ -18,7 +18,16 @@ export const router = Router();
 // 每个项目同一时刻只跑一个生成任务；多余的 409。
 const running = new Set();
 
-router.get('/health', (_req, res) => res.json({ ok: true, provider: providerLabel() }));
+router.get('/health', (_req, res) => {
+  const exposed = exposedAgentTools();
+  res.json({
+    ok: true,
+    provider: providerLabel(),
+    // 生产进程实际观测到的工具集 + 是否等于白名单。e2e 据此断言；null 表示本进程还没跑过 turn。
+    tools: exposed,
+    toolsOk: exposed ? JSON.stringify(exposed) === JSON.stringify([...AGENT_TOOLS].sort()) : null,
+  });
+});
 
 router.get('/templates', (_req, res) => res.json({ templates: TEMPLATES }));
 
@@ -281,16 +290,42 @@ export function workDir(projectId) {
 }
 
 // ---------- HTML rendering ----------
-function renderApp(files, { projectId, mode, kv }) {
-  let html = files['index.html'] || '';
+/** 素材文件（assets/*.svg）→ data URI。产物是单文档（srcdoc / 公开页），相对路径引用在 srcdoc 里必然 404，
+ *  所以素材不能"放着让浏览器去取"，只能在渲染时内联。只支持 SVG：它是文本，能进 files 这个 JSON 字段，也是 agent
+ *  用 write 工具唯一画得出来的图（位图要走外部生图服务，见 README 扩展项）。 */
+function inlineAssets(files) {
+  const map = new Map();
+  for (const [name, content] of Object.entries(files)) {
+    if (!/^assets\/[\w.-]+\.svg$/i.test(name) || typeof content !== 'string') continue;
+    // SVG 作 data URI 不用 base64：URL 编码后更小，且中文/特殊字符安全。# 必须编码（否则被当成 fragment 截断）。
+    const uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(content.trim());
+    map.set(name, uri);
+    map.set('./' + name, uri);
+  }
+  return map;
+}
+// 右边界 (?![\w.]) ："assets/notes.svg.txt" 不是 svg 引用。左边界由前缀（引号/属性等号/url(）天然提供。
+const ASSET_ATTR = /(\b(?:src|href|poster)\s*=\s*["'])(\.\/)?(assets\/[\w.-]+\.svg)(?![\w.])(["'])/gi;
+const ASSET_CSS = /url\(\s*(['"]?)(\.\/)?(assets\/[\w.-]+\.svg)(?![\w.])\1\s*\)/gi;
+const ASSET_JS = /(['"`])(\.\/)?(assets\/[\w.-]+\.svg)(?![\w.])\1/g;
+
+export function renderApp(files, { projectId, mode, kv }) {
+  const assets = inlineAssets(files);
+  const resolve = (ref) => assets.get(ref) ?? assets.get('./' + ref) ?? null;
+  const rewriteRefs = (text) => text.replace(ASSET_ATTR, (m, pre, _dot, name, post) => { const u = resolve(name); return u ? `${pre}${u}${post}` : m; });
+  const rewriteCssUrls = (css) => css.replace(ASSET_CSS, (m, _q, _dot, name) => { const u = resolve(name); return u ? `url("${u}")` : m; });
+  let html = rewriteRefs(files['index.html'] || '');
   // 把 styles.css / app.js 内联进去：公开页和预览都只有一个 HTML 文档，iframe srcdoc 直接用。
   if (files['styles.css']) {
-    html = html.replace('</head>', `<style>\n${files['styles.css']}\n</style>\n</head>`) || html;
-    if (!/<\/head>/i.test(files['index.html'] || '')) html = `<style>${files['styles.css']}</style>` + html;
+    const css = rewriteCssUrls(files['styles.css']);
+    html = html.replace('</head>', `<style>\n${css}\n</style>\n</head>`) || html;
+    if (!/<\/head>/i.test(files['index.html'] || '')) html = `<style>${css}</style>` + html;
   }
   if (files['app.js']) {
-    html = html.replace('</body>', `<script>\n${files['app.js']}\n</script>\n</body>`) || html;
-    if (!/<\/body>/i.test(files['index.html'] || '')) html += `<script>${files['app.js']}</script>`;
+    // JS 里拼路径（img.src = 'assets/logo.svg'）的引用也换成 data URI；只换引号包住的字面量，避免误伤代码。
+    const js = files['app.js'].replace(ASSET_JS, (m, q, _dot, name) => { const u = resolve(name); return u ? q + u + q : m; });
+    html = html.replace('</body>', `<script>\n${js}\n</script>\n</body>`) || html;
+    if (!/<\/body>/i.test(files['index.html'] || '')) html += `<script>${js}</script>`;
   }
   // 去掉生成的 app 自己引用外链 css/js（已内联），避免 404
   html = html

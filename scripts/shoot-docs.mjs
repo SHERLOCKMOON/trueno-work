@@ -95,6 +95,40 @@ try {
   console.log('  final:', JSON.stringify(fin));
   await shot('03-workbench-done.png');
 
+  // ---------- 2b. 代码视图 ----------
+  // 为什么单独截：预览/代码/素材 三个视图是工作台对标 Atoms 的核心差异点，只在文字里说不够。
+  console.log('2b. code view');
+  await ev(`(() => { const b = [...document.querySelectorAll('.stage-tab')].find((x) => x.textContent.trim().startsWith('代码')); b && b.click(); })()`);
+  await sleep(600);
+  console.log('  code view:', await ev(`JSON.stringify({ tabs: document.querySelectorAll('.file-tab').length, lines: document.querySelectorAll('pre.code.full .line').length })`));
+  await shot('05-workbench-code.png');
+
+  // ---------- 2c. 让 agent 画一张素材，截素材视图 ----------
+  // 同一项目第二轮：真实走一次"agent 写 assets/*.svg → 素材视图能看到"的链路，而不是手工塞数据。
+  console.log('2c. ask for an svg asset → assets view');
+  await ev(`(() => { const b = [...document.querySelectorAll('.stage-tab')].find((x) => x.textContent.trim().startsWith('预览')); b && b.click(); })()`);
+  await ev(`(() => { const t = document.querySelector('.composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, ${JSON.stringify('给空状态加一张插画：存成 assets/empty.svg，在页面里用 <img> 引用它。其他不变。')}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await sleep(200);
+  await ev(`document.querySelector('.btn-send').click()`);
+  const t2 = Date.now();
+  while (Date.now() - t2 < 180000) { if (!(await ev(`!!document.querySelector('.btn-stop')`))) break; await sleep(500); }
+  await sleep(1500);
+  // 数据层先对：这一版必须真有 assets/*.svg，否则素材视图为空是"对的"——截图前先排除这种可能。
+  const curPr = await j(`/api/projects/${pid}`);
+  const curV = await j(`/api/projects/${pid}/versions/${curPr.body.project.current_version}`);
+  const assetKeys = Object.keys(curV.body.version.files || {}).filter((k) => k.startsWith('assets/'));
+  console.log('  version', curV.body.version.n, 'assets:', assetKeys.join(',') || '(none)');
+  // 先 click 再等 React 渲染再数——click 和 querySelector 写在同一个表达式里会在 render 之前读到 0（假阴性）。
+  await ev(`(() => { const b = [...document.querySelectorAll('.stage-tab')].find((x) => x.textContent.trim().startsWith('素材')); b && b.click(); })()`);
+  await sleep(600);
+  const assetsInfo = await ev(`document.querySelectorAll('.asset-card').length`);
+  console.log('  asset cards:', assetsInfo, 'in', ((Date.now() - t2) / 1000).toFixed(1) + 's');
+  if (!assetsInfo) throw new Error('assets view shows no cards although the agent turn finished — screenshot would be a false empty state');
+  await sleep(300);
+  await shot('06-workbench-assets.png');
+  await ev(`(() => { const b = [...document.querySelectorAll('.stage-tab')].find((x) => x.textContent.trim().startsWith('预览')); b && b.click(); })()`);
+  await sleep(800);
+
   // ---------- 3. 发布 → 公开页 ----------
   console.log('3. publish → /view');
   const pub = await j(`/api/projects/${pid}/publish`, { method: 'POST' });

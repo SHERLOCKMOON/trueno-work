@@ -30,6 +30,14 @@ export function validateApp(files) {
     if (name.endsWith('.js')) checkJs(name, content, errors);
     if (name.endsWith('.css')) checkCss(name, content, warnings);
     if (name === 'index.html') checkInlineScripts(content, errors);
+    // 引用了但没写的素材 → 预览裂图而验证是绿的。渲染时会把 assets/*.svg 内联，这里保证引用有对应文件。
+    // 左边界 (?<![\w.-]) ：否则 "myassets/x.svg" 里的子串也会被当成引用；右边界 (?![\w.]) ："notes.svg.txt" 不是 svg。
+    if (/\.(html|css|js)$/.test(name)) {
+      for (const m of content.matchAll(/(?<![\w.-])assets\/[\w.-]+\.svg(?![\w.])/g)) {
+        if (!(m[0] in files)) errors.push(`${name}: references ${m[0]} but that file was not written.`);
+      }
+    }
+    if (name.endsWith('.svg') && !/<svg[\s>]/i.test(content)) errors.push(`${name}: not a valid SVG (no <svg> root).`);
   }
 
   return { ok: errors.length === 0, errors, warnings, stats: { files: names.length, bytes } };

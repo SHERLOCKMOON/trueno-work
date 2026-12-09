@@ -1,17 +1,26 @@
 // web/App.tsx — 顶层：hash 路由（零依赖）+ 三栏工作台 + 错误边界。
 // 路由只有两级：#/ → 项目列表；#/p/<id> → 工作台。
-import { Component, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from './api';
 import { BRAND } from './brand';
 import { useProject } from './hooks';
 import { ProjectList } from './components/ProjectList';
 import { ChatPanel } from './components/ChatPanel';
 import { PreviewPane } from './components/PreviewPane';
-import { FileTree } from './components/FileTree';
+import { CodeView } from './components/CodeView';
+import { AssetsView, listAssets } from './components/AssetsView';
 import { VersionList } from './components/VersionList';
 import { PublishDialog } from './components/PublishDialog';
 import type { PickedElement } from './components/PreviewPane';
 import type { Version } from './types';
+
+/** 中栏视图。默认预览；用户切过之后记在 sessionStorage，刷新/换项目不丢（同一会话里"我在看代码"这件事应该保持）。 */
+type StageView = 'preview' | 'code' | 'assets';
+const VIEW_KEY = 'atoms:stage-view';
+function loadView(): StageView {
+  const v = sessionStorage.getItem(VIEW_KEY);
+  return v === 'code' || v === 'assets' ? v : 'preview';
+}
 
 function parseHash(): { view: 'home' } | { view: 'project'; id: string } {
   const m = location.hash.match(/^#\/p\/([A-Za-z0-9_-]+)/);
@@ -45,6 +54,17 @@ function Workbench({ id }: { id: string }) {
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<PickedElement | null>(null);
   const currentVersion = project?.current_version ?? 0;
+  const [view, setView] = useState<StageView>(loadView);
+  const setStageView = (v: StageView) => { setView(v); sessionStorage.setItem(VIEW_KEY, v); };
+  // 出了新版本而用户不在预览 → 自动回预览：生成完最想看的是结果，不是代码。只在"有版本之后"触发，
+  // 首次加载（0→已有版本号）不算——那时候应该恢复用户上次看的视图。
+  const hadVersion = useRef(currentVersion > 0);
+  useEffect(() => {
+    const fresh = hadVersion.current && currentVersion > 0 && !viewingVersion;
+    hadVersion.current = currentVersion > 0;
+    if (fresh && view !== 'preview') setStageView('preview');
+  }, [currentVersion]);
+  const assetCount = listAssets(files).length;
 
   // 版本列表随 current_version 变化重拉（新一轮生成 / 恢复版本后都会变）
   useEffect(() => {
@@ -102,19 +122,45 @@ function Workbench({ id }: { id: string }) {
           picked={picked}
           onClearPick={() => setPicked(null)}
         />
-        <PreviewPane
-          projectId={id}
-          files={files}
-          version={viewingVersion}
-          currentVersion={currentVersion}
-          picking={picking}
-          onStartPick={() => setPicking(true)}
-          onCancelPick={() => setPicking(false)}
-          onPicked={(el) => { setPicked(el); setPicking(false); showToast('已选中元素，描述你想怎么改'); }}
-          onError={showToast}
-        />
+        {/* 中栏：视图切换条 + 当前视图。预览/代码/素材三者都是"看产物"，共用一个头部，切视图不换列。
+            选取态只在预览下有意义，所以在头部而非 PreviewPane 内——但按钮归属预览，非预览视图时禁用。 */}
+        <section className="panel stage">
+          <header className="stage-tabs" role="tablist" aria-label="产物视图">
+            {(['preview', 'code', 'assets'] as StageView[]).map((v) => (
+              <button
+                key={v}
+                role="tab"
+                aria-selected={view === v}
+                className={`stage-tab ${view === v ? 'active' : ''}`}
+                onClick={() => setStageView(v)}
+              >
+                {v === 'preview' ? '预览' : v === 'code' ? '代码' : '素材'}
+                {v === 'code' && Object.keys(files).length > 0 && <span className="count">{Object.keys(files).length}</span>}
+                {v === 'assets' && assetCount > 0 && <span className="count">{assetCount}</span>}
+              </button>
+            ))}
+            <span className="stage-spacer" />
+            {view === 'code' && currentVersion > 0 && <span className="stage-note">{viewingVersion ? `查看 v${viewingVersion} 的代码 · 只读快照` : `当前 v${currentVersion} · 只读`}</span>}
+          </header>
+          <div className="stage-body">
+            {view === 'preview' && (
+              <PreviewPane
+                projectId={id}
+                files={files}
+                version={viewingVersion}
+                currentVersion={currentVersion}
+                picking={picking}
+                onStartPick={() => setPicking(true)}
+                onCancelPick={() => setPicking(false)}
+                onPicked={(el) => { setPicked(el); setPicking(false); showToast('已选中元素，描述你想怎么改'); }}
+                onError={showToast}
+              />
+            )}
+            {view === 'code' && <CodeView files={files} validation={validation} />}
+            {view === 'assets' && <AssetsView files={files} />}
+          </div>
+        </section>
         <aside className="panel side">
-          <FileTree files={files} validation={validation} />
           <VersionList versions={versions} project={project} viewing={viewingVersion} onView={viewVersion} onRestore={restore} />
         </aside>
       </div>

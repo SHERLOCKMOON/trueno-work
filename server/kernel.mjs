@@ -7,7 +7,7 @@
 // 前端活动卡展示的是真实事件流，不是装饰进度。代价是这一层要翻译 pi 的事件模型。
 import { createAgentSession, DefaultResourceLoader, AuthStorage, ModelRegistry, SessionManager, SettingsManager, defineTool } from '@mariozechner/pi-coding-agent';
 import { getModel } from '@mariozechner/pi-ai';
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { validateApp } from './validate.mjs';
 
@@ -19,8 +19,12 @@ Small, self-contained web apps. Output is a set of static files:
 - index.html (required, entry)
 - styles.css (optional)
 - app.js (optional)
+- assets/*.svg (optional) — illustrations, logos, empty-state art, icons too complex to inline by hand.
+  Reference them by path, e.g. <img src="assets/hero.svg"> or background: url(assets/bg.svg) — the host inlines them.
+  Keep each SVG under ~80 lines, flat shapes, and set viewBox so it scales.
 Inline <script>/<style> in index.html are fine. No build step, no npm, no external CDN imports
 (unless the user asks) — everything must run by opening index.html in a browser.
+Never reference image files you did not write, and never use external image URLs (they break offline and in the sandbox).
 
 ## How you work (use the tools, in this order — every step is mandatory)
 1. report_plan(stage="brief")     — PM: 3–6 bullet summary of what the app does and the key screens.
@@ -45,6 +49,8 @@ Available tools: read, write, edit, report_plan, validate_app, finish_turn. Noth
   · Every interactive element has :hover and :active states. Every list has an empty state with one line
     of guidance. Use CSS transitions (150–200ms) on state changes.
   · Avoid emoji as icons; prefer text or inline SVG. Avoid alert()/confirm().
+  · Imagery: one small SVG illustration in assets/ for the hero or the empty state is welcome when it fits the app
+    (a flat scene, an object the app is about). Do not add art for its own sake; a clean typographic page is fine.
 - Keep each file under ~400 lines. Prefer clarity over features.
 - Follow-up edits: change only what was asked. Read the file before editing it.
 - Never call bash. You do not have it.`;
@@ -54,6 +60,16 @@ Available tools: read, write, edit, report_plan, validate_app, finish_turn. Noth
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
 /** 思考档位：默认开（思考流是核心体验），公网嫌慢可用 ATOMS_THINKING 降级，不必改代码。 */
+/**
+ * agent 可用的工具白名单（唯一事实源）。闸门 scripts/check-tools.mjs 用同一份建 session 并断言 registry 里没有别的。
+ * 不含 bash/grep/find/ls：产物是静态文件，shell 对生成网页没有用处，但对部署它的服务器有。
+ */
+export const AGENT_TOOLS = Object.freeze(['read', 'write', 'edit', 'report_plan', 'validate_app', 'finish_turn']);
+
+/** 最近一次 runTurn 里 pi 实际交给模型的工具集（排序后）；null = 本进程还没跑过 turn。 */
+let lastExposedTools = null;
+export function exposedAgentTools() { return lastExposedTools; }
+
 export function resolveThinkingLevel() {
   const raw = process.env.ATOMS_THINKING;
   if (raw === undefined || raw === '') return 'medium';
@@ -238,7 +254,6 @@ export async function runTurn(opts) {
     }
   }
 
-  const CUSTOM_TOOL_NAMES = ['report_plan', 'validate_app', 'finish_turn'];
   const { session } = await createAgentSession({
     cwd,
     model,
@@ -246,20 +261,28 @@ export async function runTurn(opts) {
     // thinking_delta 永远不会出现。'medium' 是 pi 的默认档；deepseek-v4 的 thinkingLevelMap 里 minimal/low/medium 为 null，
     // clampThinkingLevel 会向上取到 high（见 pi-ai/dist/models.js getSupportedThinkingLevels）。
     thinkingLevel: resolveThinkingLevel(),
-    // pi 0.73 的字段名：initialActiveToolNames（不是 tools）。bash 必须显式排除——
-    // 不能只靠 prompt 说"别用"：allowlist 是硬边界，prompt 是软约束。
-    initialActiveToolNames: ['read', 'write', 'edit', ...CUSTOM_TOOL_NAMES],
-    allowedToolNames: ['read', 'write', 'edit', ...CUSTOM_TOOL_NAMES],
+    // pi 0.73 的 createAgentSession SDK 参数是 `tools`（allowlist + 初始 active 二合一），不是 AgentSession 构造函数的
+    // allowedToolNames / initialActiveToolNames——那两个键传给 SDK 会被静默丢弃。
+    // 2026-12-09 实测：之前写成 allowedToolNames，探针显示 allowlist 为空、registry 里有 bash/grep/find/ls，
+    // 用户项目历史里 bash 真的执行成功过。不能只靠 prompt 说"别用"：allowlist 是硬边界，prompt 是软约束。
+    tools: [...AGENT_TOOLS],
     customTools: [reportPlan, validateAppTool, finishTurn],
     sessionManager,
     authStorage,
     modelRegistry,
     resourceLoader,
   });
+  // 记录 pi 实际交给模型的工具集，供 /api/health 与 scripts/check-tools.mjs 断言——测的是生产路径，不是复刻配置。
+  lastExposedTools = [...session.getActiveToolNames()].sort();
 
+  let toolViolation = null;
   const unsubscribe = session.subscribe((ev) => {
     switch (ev.type) {
       case 'tool_execution_start':
+        // 防御纵深：allowlist 若因 pi 升级/参数改名失效，这里在事件层发现越界工具，本轮标记失败并上报前端。
+        // 不在这里 throw：listener 由 pi 的事件循环同步调用，抛出会炸 pi 内部状态而非"让本轮失败"；
+        // 而且此时工具已开始执行，拦不住——真正的硬边界是上面的 tools 白名单，这里是发现失效的警报。
+        if (!AGENT_TOOLS.includes(ev.toolName)) toolViolation = `tool outside allowlist ran: ${ev.toolName}`;
         emit({ type: 'tool_start', tool: ev.toolName, args: sanitizeArgs(ev.toolName, ev.args) });
         break;
       case 'tool_execution_end':
@@ -304,18 +327,36 @@ export async function runTurn(opts) {
 
   const { files } = readWorkspace(cwd);
   const durationMs = Date.now() - started;
-  return { files, validation: lastValidation, summary, durationMs, model: `${cfg.provider}/${cfg.modelId}`, error, planStages };
+  // 白名单外工具真的跑了 → 本轮标记失败（不静默放行），但文件照常返回供排查。
+  if (toolViolation && !error) error = toolViolation;
+  return { files, validation: lastValidation, summary, durationMs, model: `${cfg.provider}/${cfg.modelId}`, error, planStages, toolViolation };
 }
 
 // ---------- helpers ----------
 const APP_FILES = new Set(['index.html', 'styles.css', 'app.js']);
+// 与 validate.mjs / routes.mjs 的 assets 规则同形：只认 assets/<name>.svg，名字不含路径分隔符——
+// 这个正则同时是 seedWorkspace 的路径白名单（防止版本快照里的 key 带 ../ 逃逸出 cwd）。
+const ASSET_RE = /^assets\/[\w.-]+\.svg$/;
+const isAppFile = (name) => APP_FILES.has(name) || ASSET_RE.test(name);
 
-/** Read the generated app files from cwd. Only known filenames; everything else (pi state) is ignored. */
+/**
+ * Read the generated app files from cwd: the three known filenames plus assets/*.svg.
+ * Everything else (pi state, stray files) is ignored.
+ */
 export function readWorkspace(cwd) {
   const files = {};
   for (const name of APP_FILES) {
     const p = path.join(cwd, name);
     if (existsSync(p)) files[name] = readFileSync(p, 'utf8');
+  }
+  // 素材必须在这里被读出来，否则 write 了 assets/x.svg 也进不了版本快照（2026-12-09 实测：agent 写了、快照里没有）。
+  const assetsDir = path.join(cwd, 'assets');
+  if (existsSync(assetsDir) && statSync(assetsDir).isDirectory()) {
+    for (const entry of readdirSync(assetsDir)) {
+      const name = `assets/${entry}`;
+      if (!ASSET_RE.test(name)) continue;
+      files[name] = readFileSync(path.join(assetsDir, entry), 'utf8');
+    }
   }
   return { files, validation: validateApp(files) };
 }
@@ -342,8 +383,11 @@ function sanitizeArgs(tool, args) {
 export function seedWorkspace(cwd, files) {
   mkdirSync(cwd, { recursive: true });
   for (const [name, content] of Object.entries(files || {})) {
-    if (!APP_FILES.has(name)) continue;
-    writeFileSync(path.join(cwd, name), content);
+    // 只落白名单内的 key：上一轮的素材也要 seed，否则 agent 第二轮看不到自己画的图，会以为没画过而重画或内联。
+    if (!isAppFile(name)) continue;
+    const target = path.join(cwd, name);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
   }
 }
 

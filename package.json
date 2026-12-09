@@ -12,7 +12,7 @@
     "dev:web": "vite --config web/vite.config.ts",
     "build": "node scripts/build.mjs",
     "start": "node --no-warnings=ExperimentalWarning server/index.mjs",
-    "check": "node scripts/check-syntax.mjs",
+    "check": "node scripts/check-syntax.mjs && node --no-warnings=ExperimentalWarning scripts/check-tools.mjs",
     "e2e": "node --no-warnings=ExperimentalWarning scripts/e2e-browser.mjs",
     "e2e:showcase": "node --no-warnings=ExperimentalWarning scripts/e2e-showcase.mjs",
     "scan:secrets": "node scripts/key-leak-scan.mjs"

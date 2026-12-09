@@ -99,11 +99,18 @@ export function PreviewPane({ projectId, files, version, currentVersion, picking
     if (!w) onError?.('浏览器拦截了弹窗');
   }, [projectId, n, onError]);
 
+  // 设备宽度：产物是响应式的，手机宽度下排不排得开只有切过去才知道。不改 iframe 内容，只改容器宽度。
+  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+
   return (
-    <section className="panel preview">
+    <section className={`panel preview device-${device}`}>
       <header className="preview-head">
         <span className="preview-title">预览{version !== null && <span className="tag">v{version}</span>}</span>
-        <span className="preview-hint">{picking ? '点击预览中的元素 · Esc 取消' : '应用数据自动保存到服务端'}</span>
+        <div className="seg" role="group" aria-label="预览宽度">
+          <button className={device === 'desktop' ? 'on' : ''} onClick={() => setDevice('desktop')} title="桌面宽度">桌面</button>
+          <button className={device === 'mobile' ? 'on' : ''} onClick={() => setDevice('mobile')} title="手机宽度 390px">手机</button>
+        </div>
+        <span className="preview-hint">{picking ? '点击预览中的元素 · Esc 取消' : ''}</span>
         <div className="preview-actions">
           <button
             className={`btn-ghost pick-toggle ${picking ? 'active' : ''}`}
@@ -119,15 +126,17 @@ export function PreviewPane({ projectId, files, version, currentVersion, picking
         {!doc ? (
           <div className="empty-preview"><p>还没有可预览的版本</p><span>在左侧描述需求，生成后会显示在这里</span></div>
         ) : (
-          <iframe
-            ref={iframeRef}
-            key={`${n}-${reloadNonce}-${doc.length}`}
-            title="app-preview"
-            className={ready ? 'loaded' : ''}
-            sandbox="allow-scripts"
-            srcDoc={doc}
-            onLoad={onLoad}
-          />
+          <div className="preview-device">
+            <iframe
+              ref={iframeRef}
+              key={`${n}-${reloadNonce}-${doc.length}`}
+              title="app-preview"
+              className={ready ? 'loaded' : ''}
+              sandbox="allow-scripts"
+              srcDoc={doc}
+              onLoad={onLoad}
+            />
+          </div>
         )}
       </div>
     </section>

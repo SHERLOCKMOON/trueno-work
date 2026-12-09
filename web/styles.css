@@ -205,21 +205,62 @@ a { color: var(--arch); text-decoration: none; }
 .activity.bad, .activity.warn { border-color: #ffd8a8; background: #fff8f0; }
 .activity.bad { border-color: #fac8c8; background: #fff3f3; }
 
+/* 中栏：视图切换 + 三个视图 */
+.stage { border-right: 1px solid var(--line); }
+.stage-tabs { height: 36px; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; flex-shrink: 0; }
+.stage-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; color: var(--ink-2); font-weight: 500; }
+.stage-tab:hover { background: rgba(0,0,0,.04); color: var(--ink); }
+.stage-tab.active { background: var(--ink); color: #fff; }
+.stage-tab .count { font-size: 10px; font-family: var(--mono); padding: 0 5px; border-radius: 999px; background: rgba(0,0,0,.08); color: var(--ink-2); }
+.stage-tab.active .count { background: rgba(255,255,255,.22); color: #fff; }
+.stage-spacer { flex: 1; }
+.stage-note { color: var(--ink-3); font-size: 11px; padding-right: 6px; }
+.stage-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+/* 三个视图都是 stage-body 的直接子元素，各自撑满；.panel 自带的 border-right 在这里是双线，去掉 */
+.stage-body > .panel, .stage-body > section { flex: 1; min-height: 0; display: flex; flex-direction: column; border-right: 0; border-bottom: 0; margin: 0; }
+
 /* 预览 */
 .preview { background: #efedea; }
-.preview-head { height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.preview-head { height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; flex-shrink: 0; }
 .preview-title { font-weight: 600; display: inline-flex; gap: 6px; align-items: center; }
 .preview-hint { color: var(--ink-3); }
 .preview-actions { margin-left: auto; display: flex; gap: 2px; }
 .preview-frame { flex: 1; min-height: 0; position: relative; }
-.preview-frame iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; opacity: 0; transition: opacity .18s ease; }
-.preview-frame iframe.loaded { opacity: 1; }
-.empty-preview { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); background: repeating-linear-gradient(135deg, transparent 0 12px, rgba(0,0,0,.025) 12px 24px); }
+.preview-device { position: absolute; inset: 0; display: flex; justify-content: center; }
+.preview-device iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; opacity: 0; transition: opacity .18s ease, width .2s ease; }
+.preview-device iframe.loaded { opacity: 1; }
+/* 手机模式：iframe 收到 390px 并带外框，像握在手里的样子；两侧透出工作台底色而不是拉伸留白 */
+.device-mobile .preview-device iframe { width: 390px; max-width: 100%; margin: 14px 0; border-radius: 22px; border: 6px solid #1c1b1a; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+.seg { display: inline-flex; background: var(--bg); border-radius: 6px; padding: 2px; }
+.seg button { height: 22px; padding: 0 8px; border-radius: 4px; font-size: 11px; color: var(--ink-2); }
+.seg button.on { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); font-weight: 500; }
+.empty-preview { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); background: repeating-linear-gradient(135deg, transparent 0 12px, rgba(0,0,0,.025) 12px 24px); padding: 0 24px; text-align: center; }
 .empty-preview p { margin: 0; font-weight: 500; }
-.empty-preview span { font-size: 12px; }
+.empty-preview span { font-size: 12px; line-height: 1.6; }
 
-/* 右栏 */
-.side > .files { border-bottom: 1px solid var(--line); }
+/* 代码视图 */
+.stage-code { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+.code-head { display: flex; align-items: center; border-bottom: 1px solid var(--line); padding-right: 8px; flex-shrink: 0; }
+.code-head .file-tabs { flex: 1; min-width: 0; border-bottom: 0; }
+pre.code.full { flex: 1; max-height: none; margin: 0; font-size: 12px; line-height: 1.65; background: #fafaf8; }
+pre.code.full .ln { width: 44px; }
+
+/* 素材视图 */
+.stage-assets { flex: 1; min-height: 0; overflow: auto; background: #efedea; position: relative; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; padding: 14px; }
+.asset-card { display: flex; flex-direction: column; text-align: left; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); overflow: hidden; transition: box-shadow .15s ease, border-color .15s ease; }
+.asset-card:hover { border-color: var(--ink-3); box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+.asset-card.active { border-color: var(--ink); }
+.asset-thumb { aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; background: #fff; border-bottom: 1px solid var(--line); padding: 10px; }
+.asset-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.asset-meta { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; font-size: 11px; }
+.asset-name { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.asset-lightbox { position: absolute; inset: 0; background: rgba(28,27,26,.72); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; z-index: 5; padding: 24px; cursor: zoom-out; }
+.asset-lightbox img { max-width: min(720px, 90%); max-height: calc(100% - 70px); background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+.asset-lightbox-meta { display: flex; align-items: center; gap: 14px; color: #fff; font-size: 12px; cursor: default; }
+.asset-lightbox-meta code { font-family: var(--mono); opacity: .9; }
+
+/* 右栏：版本历史 */
 .file-tabs { display: flex; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .file-tab { display: flex; align-items: center; gap: 6px; padding: 8px 10px; font-size: 12px; color: var(--ink-2); border-bottom: 2px solid transparent; white-space: nowrap; }
 .file-tab.active { color: var(--ink); border-bottom-color: var(--ink); }

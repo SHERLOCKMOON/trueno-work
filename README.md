@@ -39,11 +39,12 @@ node scripts/deploy.mjs root@<公网IP> --no-docker  # 兜底：宿主机 npm ci
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
 ```bash
+npm run check                 # 语法/非 ASCII 扫描 + 工具白名单闸门（check-tools：pi 暴露给模型的工具集必须 == AGENT_TOOLS）
 npm start &                  # 另开终端，服务在 8787
-npm run e2e                  # 48 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理
+npm run e2e                  # 64 项检查：首页→生成→预览/代码/素材切换→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理，末尾断言运行中服务实际暴露的工具集 == 白名单
 npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成品上迭代出 v2→DELETE 清磁盘
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 4 张图）：真跑一轮 agent，建临时项目，结束时删
+node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 6 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，否则报错
 ```
 
 ## 2. 它能做什么（已验证的能力）
@@ -52,7 +53,9 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 |---|---|---|
 | 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–25s（含思考过程） | e2e「version appears after run」 |
 | 过程可见 | 左侧对话流实时显示 agent 的**思考过程**（流式、完成后折叠可回看）、每个工具调用（文件名 / 行数 / 校验结果）、耗时；agent 回复按 **Markdown** 渲染；架构报告默认展开，一键「调整架构」把要点带回输入框 | e2e「thinking text rendered」+「markdown rendered」+「调整架构 prefills」 |
-| 实时预览 | 生成完右侧 iframe 立即可用；文件 tab 可看源码 | e2e「preview iframe loads」 |
+| 实时预览 | 生成完右侧 iframe 立即可用；预览 / 代码 / 素材三视图见下行 | e2e「preview iframe loads」 |
+| 工作台三视图 | 右栏 **预览 / 代码 / 素材** 切换（对标 Atoms Preview / Code / Assets，视图选择记在 sessionStorage）：预览带「桌面 / 手机」宽度切换（390px）；代码是版本快照的只读源码（文件 tab + 行号 + 复制）；素材列出 agent 写的 `assets/*.svg`，点开看原图 | e2e 视图切换 6 项 + 「桌面 / 手机」3 项 + 刷新后视图记忆 1 项（含 iframe 不塌陷的真实尺寸守卫）；素材全链路见下行 |
+| SVG 素材链路 | agent 用 `write` 画 `assets/x.svg` → 进版本快照 → 下一轮 seed 回工作区（agent 能看到并改）→ 预览与发布页内联为 data URI，产物仍是单文档零外链 | 真实两轮：第一轮写 `sun.svg`，第二轮 agent `read` 到它后改画 `moon.svg`，两轮 28s；`scripts/shoot-docs.mjs` 的 2c 段断言数据层有 svg 且素材视图出卡片 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
 | 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复本身产生新版本，历史不丢） | API |
@@ -60,7 +63,7 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
 | 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
 | 产物设计规范 | 系统提示里 6 条可执行规则（底色 / 字体栈 / 白卡 / 单一强调色 / hover+active+空状态+过渡 / 禁 emoji 图标+`alert()`），A/B 同一 prompt 各 2 次：旧提示 5/9、4–6 波动 → 新提示 8/9、8–8 稳定 | 见 §4 两条取舍的数字 |
-| 安全边界 | agent 没有 bash（工具白名单硬限制）；生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | 代码 + e2e「source verified」 |
+| 安全边界 | agent 的工具集是硬白名单 `read / write / edit` + 三个自定义工具，**不含 bash**（`createAgentSession({ tools })`）；这道边界曾经失效过——传了 pi SDK 不认的参数名 `allowedToolNames`，被静默丢弃，e2e 全绿但 agent 实际有 bash——现在有三道检查：`npm run check`（进程内断言 registry == 白名单）、`/api/health` 暴露运行中进程实际交给模型的工具集、e2e 末尾断言它 == 白名单。生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | `npm run check` + e2e「live server exposes exactly the agent tool allowlist (no bash)」+「source verified」 |
 | 无登录 | 单机单用户模型，注册即用，零账号 | — |
 
 ## 3. 架构
@@ -128,8 +131,9 @@ server/        后端（见架构图）
 web/           React SPA（App / hooks / api / components×7）
 scripts/
   check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
+  check-tools.mjs    工具白名单闸门：用自己的 createAgentSession 实例断言 pi 暴露的 registry/active == AGENT_TOOLS、无 shell 工具；--live 再断言运行中服务 /api/health 的 toolsOk
   key-leak-scan.mjs  推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-  e2e-browser.mjs    无头 Chrome CDP 验收（48 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
+  e2e-browser.mjs    无头 Chrome CDP 验收（64 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
   build.mjs          vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
   deploy.mjs         本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
   deploy-remote.sh   远端侧：探 docker → compose 或裸 node，原子换目录，等 health
@@ -139,7 +143,8 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 48/48（首页改版后 2026-12-09 20:30 一轮全过，日志 `data/e2e/browser-20261209-*.log`；改版前连续 3 轮全过）。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 64/64（2026-12-09 21:35 一轮全过，含末尾的「运行中服务实际工具集 == 白名单」断言；`npm run check` 的白名单闸门通过）。
+**工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在笔试文档 §4.3「踩过的坑」。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
 **思考流 + Markdown + 架构审查卡**：提交 `36f34f5`。
@@ -170,6 +175,7 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 8. `Dockerfile` 在本机没有 Docker，**镜像构建未实测**（`2265f1e` 只验证了 `npm run build` 裸跑通过）。
 9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。该做的是生成/迭代完成时服务端用 headless Chrome 截一张 PNG 存起来，列表只发 `<img>`；没做的原因是 headless Chrome 要进 Docker 镜像（体积 + 镜像内中文字体），`8787` 这台裸机部署先绕开。
 10. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
+11. **历史项目的消息流里留有修复前的 `bash` 事件**：工具白名单失效期间（见 §2「安全边界」），agent 在 2 个用户项目里成功执行过 3 次 bash。修的是边界，**没动用户数据**——这些事件在回放里仍能看到（显示为 `bash` 工具调用），是一段真实发生过的历史。要清的话是一条 SQL，但那会让回放和事实不一致。
 
 **上一轮验证记录（2026-12-09，`8e81720`，可视化选取）**：e2e 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
 「clicked 选取 toggle」间歇失败的结论：3 轮均未复现（原始失败日志未保存）。根因判定为**路由切换时工作台整体重挂载的空窗**——`useProject` 的 load effect 先 `setProject(null)`（渲染「加载中…」，`.pick-toggle` 随之不在 DOM），要等 `GET /projects/:id` + `/files` 都回来才恢复；实测把该 GET 延迟 600ms，按钮就缺失 601–609ms，而 e2e 原先在 iframe 就绪后用一次性 `click` 找按钮，撞上空窗即失败。已把该步改成 `waitFor`（按钮存在且 `!disabled`）再点，并在失败时 dump 现场。
