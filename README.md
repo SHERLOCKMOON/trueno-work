@@ -59,6 +59,10 @@ npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成�
 npm run probe:tools          # 29 项：边界的能力证据（点名 bash / 无关键词诱饵 / 干净需求→pi 会话实际工具集 == 白名单）
 npm run probe:gate           # 19 项：意图门卫 API（分类 / 拦截 / 不产生版本 / 落库 / 设计模式归属不绕过门卫）
 npm run probe:intent         # 20 项：分类器单测（含糊 / 越界 / 注入 / 合理请求 / 出错按 unclear）
+npm run probe:save           # 25 项：手动存版 API（400 / 422 / 409 / 落库形状 / 下一轮 agent 读到手改内容）+ build vs edit 轮耗时
+npm run e2e:save             # 30 项：真浏览器在线编辑（改 → 存 → 版本 +1 → 不跳预览 → agent 下一轮基于手改）
+npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描；再跑 6 种缺陷注入，每种必须恰好抓到一次
+npm run e2e:theme            # 13 项：真浏览器四组合（两皮肤 × 明暗）计算样式、刷新保持、脏值回默认、顶栏不溢出
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
 node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 7 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
 ```
@@ -72,7 +76,10 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 角色呈现 | 同一个 agent 按"此刻在做什么"归属到五个角色：产品经理（需求 / 计划）· 架构师（文件结构）· 工程师（写码）· 质检（校验，粉色）· 设计师（在预览里点选元素后的视觉打磨轮，橙色）。归属由服务端判定并随消息落库，刷新后回放一致 | e2e「pick-prefixed turn attributes file tools to 设计师 (live)」+「intent event persisted with mode=design」；`shoot-docs` 2d 段断言页面出现设计师卡 |
 | 过程可见 | 左侧对话流实时显示 agent 的**思考过程**（流式、完成后折叠可回看）、每个工具调用（文件名 / 行数 / 校验结果）、耗时；agent 回复按 **Markdown** 渲染；架构报告默认展开，一键「调整架构」把要点带回输入框 | e2e「thinking text rendered」+「markdown rendered」+「调整架构 prefills」 |
 | 实时预览 | 生成完右侧 iframe 立即可用；预览 / 代码 / 素材三视图见下行 | e2e「preview iframe loads」 |
-| 工作台三视图 | 右栏 **预览 / 代码 / 素材** 切换（对标 Atoms Preview / Code / Assets，视图选择记在 sessionStorage）：预览带「桌面 / 手机」宽度切换（390px）；代码是版本快照的只读源码（文件 tab + 行号 + 复制）；素材列出 agent 写的 `assets/*.svg`，点开看原图 | e2e 视图切换 6 项 + 「桌面 / 手机」3 项 + 刷新后视图记忆 1 项（含 iframe 不塌陷的真实尺寸守卫）；素材全链路见下行 |
+| 工作台三视图 | 右栏 **预览 / 代码 / 素材** 切换（对标 Atoms Preview / Code / Assets，视图选择记在 sessionStorage）：预览带「桌面 / 手机」宽度切换（390px）；**代码是在线编辑器**（文件 tab、可编辑、未保存圆点、「存为新版本」）；素材列出 agent 写的 `assets/*.svg`，点开看原图 | e2e 视图切换 6 项 + 「桌面 / 手机」3 项 + 刷新后视图记忆 1 项（含 iframe 不塌陷的真实尺寸守卫）；编辑另见下行 |
+| **在线改代码存为新版本** | 对标 Atoms / v0 / Lovable 的在线编辑：在代码视图直接改，「存为新版本」把整份文件集过一遍 `validateApp`，通过才落成一个新版本（`model: manual`），agent 下一轮以它为基线；有校验错误 422 拒绝并存不进去；agent 运行中 / 看历史版本 / 还没有 v1 时锁定编辑；**手动存版不跳到预览**（连续改几个文件的人正停在代码页），agent 存版才跳。早先的判断"在线编辑必然造成代码与对话不一致"是错的：存成一个版本、让 agent 以它为基线，就一致了 | `e2e:save` 30 项（真浏览器：编辑 → 保存 → 版本 +1 → agent 下一轮 `read` 到手改内容）· `probe:save` 25 项（API：400 / 422 / 409 / 落库形状） |
+| **build / edit 双模式** | 首轮走完整五步（brief → 架构 → 实现 → 校验 → 结束），之后每轮走三步（读+改最小变更 → 必过校验 → 结束），不再对"把按钮改成蓝色"弹两张计划卡 | 实测 edit 轮 10.0s、0 计划事件；build 轮 53.0s（`probe:save` 末两项） |
+| **两套皮肤 × 明暗外观** | 方案一（暖纸 + 赭橙）/ 方案二（冷灰 + 朱红），各有浅色和深色；首页 hero 和工作台顶栏都能切，刷新后记得；生成出来的应用**永远浅色**，不随平台变暗 | `check:contrast` 224 组对比度 + 字面颜色扫描；`check-contrast.mutations.mjs` 往 CSS 注入 6 种缺陷要求每种恰好抓到一次（6/6）；`e2e:theme` 13 项（真浏览器四组合计算样式、刷新保持、脏值回默认、顶栏不溢出） |
 | SVG 素材链路 | agent 用 `write` 画 `assets/x.svg` → 进版本快照 → 下一轮 seed 回工作区（agent 能看到并改）→ 预览与发布页内联为 data URI，产物仍是单文档零外链 | 真实两轮：第一轮写 `sun.svg`，第二轮 agent `read` 到它后改画 `moon.svg`，两轮 28s；`scripts/shoot-docs.mjs` 的 2c 段断言数据层有 svg 且素材视图出卡片 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
@@ -106,7 +113,8 @@ Express 5 (单进程)  ── 静态托管 web/dist
 
 1. `POST /projects/:id/run` 建 SSE；把当前版本快照恢复到工作区；历史对话注入 pi session。
 2. pi 按 `report_plan(brief)` → `report_plan(architecture)` → `write/edit` → `validate_app` → `finish_turn(summary)`
-   的顺序工作；`validate_app` 失败时系统提示要求修正，最多 2 轮。
+   的顺序工作；`validate_app` 失败时系统提示要求修正，最多 2 轮。**这是首轮（build）**；项目有了版本之后走 edit 模式：
+   读+改最小变更 → 必过 `validate_app` → `finish_turn`，不强制报计划（`kernel.mjs` 的 `HOW_TO_WORK`，模式在 `routes.mjs` 的 run 路由里选）。
 3. 工作区文件进 `versions` 表（不可变），`projects.current_version` 指针前移。
 4. 前端收到 `version` 事件后拉预览 HTML（`GET /projects/:id/preview?n=`），iframe `srcdoc` 渲染。
 
@@ -119,10 +127,12 @@ Express 5 (单进程)  ── 静态托管 web/dist
 ## 4. 关键取舍
 
 - **内核用真 pi，不用自己写 agent loop。** `@mariozechner/pi-coding-agent` 是 npm 依赖（0.73.1），
-  我们只做封装：`createAgentSession` + `allowedToolNames` 白名单 + 4 个自定义工具。理由：工具调用、重试、
-  流式事件这些最容易出错的底层逻辑交给经过大量使用的内核，demo 的工程量集中在产品层。
+  我们只做封装：`createAgentSession` + 显式 `tools` 白名单 + 3 个自定义工具（`report_plan` / `validate_app` / `finish_turn`）。
+  理由：工具调用、重试、流式事件这些最容易出错的底层逻辑交给经过大量使用的内核，demo 的工程量集中在产品层。
+  注意白名单走的是 `tools`，**不是** `allowedToolNames`——后者在 0.73.1 里被静默忽略，曾经因此让 agent 跑过一次 `bash`（见 ARCHITECTURE §4）。
 - **产物是静态三件套，不是 React 工程。** 一个 6–8h 的 demo，生成物的可预览性 > 工程完备性。静态文件
-  可以直接 `srcdoc` 渲染、服务端内联、发布页零依赖。代价：没有构建期类型检查，复杂应用体积上限约 400 行/文件。
+  可以直接 `srcdoc` 渲染、服务端内联、发布页零依赖。代价：没有构建期类型检查；体积上限由校验器的硬限制兜底
+  （≤12 个文件、单文件 ≤400KB），提示词里只对 SVG 提了"约 80 行以内"的软建议。
 - **单进程 + SQLite，不引入 Redis/消息队列。** 一个 `running` Set 做并发互斥（同项目 409），SSE 用
   Express 原生 `res.write`。够用、可部署在一台轻量服务器上。
 - **不登录、不做多用户。** 需求明确 "no signup"；代价是任何人都能删任何项目——demo 范围内接受，
@@ -173,6 +183,8 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
 **思考流 + Markdown + 架构审查卡**：提交 `36f34f5`。
 **成品模板 + 产物设计规范**：提交 `7bf7689`（`npm run e2e:showcase`）。
+**在线改代码存为新版本 + build/edit 双模式**：提交 `6407507`（`e2e:save` 30/30 · `probe:save` 25/25）。
+**两套皮肤 × 明暗外观**：提交 `e2e76e6`（`check:contrast` 224/224 + 变异 6/6 · `e2e:theme` 13/13）。早先"代码视图只读"的判断已推翻，理由见 ARCHITECTURE §11.1。
 
 **验证记录（2026-12-09，`7bf7689`）**：
 - 成品秒开实测（本机 `:8787`，`POST /api/showcase/:id` 5 次）：39–46ms（首次 96ms 含冷启动），`current_version=1`、`status=idle`，消息流恰好 1 条 `assistant/version`；缩略图 `GET /showcase/pomodoro/thumb` 15ms / 18 KB。开项目不调模型，DELETE 后 `data/work/<id>` 一并消失。
@@ -197,7 +209,7 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
 7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
 8. `Dockerfile` 镜像构建已在本机 Docker Desktop 实测通过（见 §1「本机先验一遍 Docker 镜像」）；**没验的是 `scripts/deploy.mjs` → `deploy-remote.sh` 这条 ssh 远端链路本身**——它要在 Linux 服务器上才会真正跑（本机 sshd 是 Windows 的，`bash /opt/atoms/...` 和 `pkill` 语义都不同，拿它预演会验出一堆假问题）。
-9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。该做的是生成/迭代完成时服务端用 headless Chrome 截一张 PNG 存起来，列表只发 `<img>`；没做的原因是 headless Chrome 要进 Docker 镜像（体积 + 镜像内中文字体），`8787` 这台裸机部署先绕开。
+9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。**决定保留**：静态 PNG 要把 headless Chrome 放进服务端（镜像体积 + 中文字体），存版/发布时各截一次，平台换肤后图不跟，且验收方（glm）收不了图。项目数到上百时的正解是列表虚拟化（只渲染视口内的卡），比截图便宜且不引入新依赖。
 10. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
 11. **历史项目的消息流里留有修复前的 `bash` 事件**：工具白名单失效期间（见 §2「安全边界」），agent 在 2 个用户项目里成功执行过 3 次 bash。修的是边界，**没动用户数据**——这些事件在回放里仍能看到（显示为 `bash` 工具调用），是一段真实发生过的历史。要清的话是一条 SQL，但那会让回放和事实不一致。
 
@@ -208,7 +220,7 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 ## 7. 可扩展点（怎么继续）
 
 - **换模型**：`ATOMS_MODEL` + 网关 URL 即可，不需要改代码；`kernel.mjs` 的 `resolveProvider()` 是唯一入口。
-- **加工具**：`kernel.mjs` 的 `customTools` 数组 + `allowedToolNames` 白名单加一项，系统提示里加一句说明。
+- **加工具**：`kernel.mjs` 的 `customTools` 数组加一项，**同时**把它加进 `AGENT_TOOLS`（传给 `createAgentSession({ tools })` 的白名单，也是越界检测的依据），**再**在系统提示末尾那行 `Available tools: …` 里加一句说明——三处，少一处就是"工具存在但 agent 不知道"或"agent 想用却被判越界"。**不要用 `allowedToolNames`**：0.73.1 里被静默忽略（见 §4 第一条）。
 - **加产物类型**：`validate.mjs` 当前只认 `index.html` 入口；要支持多页，在 `publish.mjs` 的路由里加 `<a>` 重写。
 - **换/加成品模板**：替换 `server/showcase/<id>.json`（从 `versions.files` 原样导出的 `{index.html, styles.css, app.js}`），在 `seed.mjs` 的 `SHOWCASE_META` 登记 id → 名称 / 描述 / 原始需求。启动时 `loadShowcase()` 读文件 + 过 `validateApp`，缺文件或校验不过就 `console.warn` 后跳过这张卡，不拖垮服务。前端不用改：首页列表来自 `GET /api/showcase`。
 - **多用户**：`projects.owner` + 中间件；所有 API 已经是 `/projects/:id/...` 形状，不用动路由。

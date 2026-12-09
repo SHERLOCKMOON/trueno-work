@@ -3,8 +3,9 @@
 // 为什么现在可以在线编辑（之前只读）：之前担心"用户手改、agent 下一轮覆盖或冲突"。解法不是禁止手改，
 // 而是把边界说清楚：手改存成一个新的版本快照，agent 下一轮以它为基线（服务端 seedWorkspace 回写工作区）；
 // agent 正在跑的时候锁定编辑（它会 write 文件，谁后写谁赢，不能让两边同时动同一份工作区）。
-// 没做语法高亮/搜索/diff：引入 CodeMirror/Monaco 是 300KB 级依赖 + 主题适配有损；等真有人要再叠一层
-// 只读高亮（highlight.js 的 markup），textarea 本身不动——被否决的方案记在 ARCHITECTURE.md §11。
+// 没做语法高亮/搜索/diff：引入 CodeMirror/Monaco 是 300KB 级依赖 + 主题适配有损；等真有人要，
+// 再在 textarea 下面叠一层只读高亮（highlight.js 的 markup），textarea 本身不动——被否决的方案记在 ARCHITECTURE.md §11。
+// 现状就是一个纯 textarea（无高亮），别把上面这句"将来可以"读成"已经做了"。
 //
 // 草稿只活在本组件里：drafts = { 文件名: 未保存内容 }，没出现在 drafts 里的文件就是"和当前版本一致"。
 // 新版本一到（files 变了）就整份丢掉草稿：在刚被替换掉的代码上继续改是错的，这时该让用户看新结果。

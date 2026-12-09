@@ -13,7 +13,7 @@
 | pi（Earendil） | 极简可扩展 agent harness，"skips features like sub-agents and plan mode"；官方无 Web UI，只有 npm 库与 CLI/RPC/SDK | [pi.dev](https://pi.dev/)、[coding-agent README](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/README.md) |
 | DSH（DeepSeek Harness） | MIT 开源"一切皆插件"编码工作台；`npx @deepseek-ai/dsh web` 起 Web UI | [deepseek.com/harness](https://www.deepseek.com/harness/en/) |
 
-## 2. 功能矩阵（本项目 = `2108bd5` 时点）
+## 2. 功能矩阵（本项目 = `e2e76e6` 时点）
 
 | # | 能力 | 本项目 | Atoms | v0 | Lovable | pi | DSH |
 |---|---|---|---|---|---|---|---|
@@ -21,7 +21,7 @@
 | C2 | 实时预览 | ✅ srcdoc iframe | ✅ | ✅ | ✅ | ❌ | ⚠️ browser sidebar |
 | C3 | 多轮修改 | ✅ 历史回放 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | C4 | 可视化选取修改 | ⚠️ 单元素→文本 | ✅ 工具栏 + 5 草稿 | ✅ Design Mode | ✅ 4 模式 | ❌ | ❌ |
-| C5 | 代码查看/编辑 | ⚠️ 只读 + 复制 | ⚠️ 文件浏览 | ✅ 完整编辑器 | ⚠️ Code mode（付费） | ⚠️ | ✅ |
+| C5 | 代码查看/编辑 | ✅ 在线编辑存为新版本（纯 textarea，无高亮） | ⚠️ 文件浏览 | ✅ 完整编辑器 | ⚠️ Code mode（付费） | ⚠️ | ✅ |
 | C6 | 版本历史/回溯 | ✅ 不可变版本 + 恢复 | ✅ 卡片 + 预览 + 分支 | ⚠️ Git 分支 | ✅ 书签 + diff | ⚠️ 会话树 | ⚠️ worktree/Git |
 | C7 | 发布公开链接 | ✅ `/view/<slug>?n=` | ✅ | ✅ | ✅ | ❌ | ❌ |
 | C8 | 自定义域名 / 下线 | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ |
@@ -45,19 +45,20 @@
 | C22b | 插件 / 扩展 | ❌ | ❌ | ⚠️ | ✅ | ✅ | ✅ 市场 |
 | C23 | 调度 / 后台任务 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 
-## 3. 本项目现状证据（file:line，`2108bd5`）
+## 3. 本项目现状证据（按标识符，`e2e76e6`；不写行号——`kernel.mjs` / `routes.mjs` 改动频繁，行号一改就错）
 
-- C1/C10：`server/kernel.mjs:83`（`AGENT_TOOLS`）、`:288-305`（`createAgentSession` + `tools`）、`:310-334`（事件翻译）；`server/routes.mjs:143-182`（SSE run）
-- C2/C14：`web/components/PreviewPane.tsx:103-141`（srcdoc iframe + 桌面/手机）；`web/styles.css:241`（手机 390px）
-- C3：`server/routes.mjs:176-186`（历史回放）
-- C4：`server/intent.mjs:23-25`（`turnMode`）；`web/components/ChatPanel.tsx:46-52`（`pickContext`）
-- C5：`web/components/CodeView.tsx:1-5`（只读理由）、`:65`（无高亮/搜索）
-- C6：`server/routes.mjs:131-140`（restore = 指针移动 + reseed，**不产生新版本**）
-- C7/C8：`server/routes.mjs:310-319`（publish 重校验 + 422）；无发布记录表、无下线
-- C9/C9b：`server/intent.mjs:16,28,60`；`server/validate.mjs`
-- C12b：`server/routes.mjs:260-284`（KV）
-- C13：`server/seed.mjs:147-168`
-- C15–C23：`server/kernel.mjs:100-123`（单路由）；`server/db.mjs:19-49`（四张表）
+- C1/C10：`server/kernel.mjs` 的 `AGENT_TOOLS` / `createAgentSession` + `tools` / 事件监听；`server/routes.mjs` 的 `run` 路由（SSE）
+- C2/C14：`web/components/PreviewPane.tsx`（srcdoc iframe + 桌面/手机）
+- C3：`server/routes.mjs` 的 run 路由历史回放段（`history` 注入 pi session）
+- C4：`server/intent.mjs` 的 `turnMode`；`web/components/ChatPanel.tsx` 的 `pickContext`
+- C5：`web/components/CodeView.tsx`（`CodeView` + `drafts` + 存版）；`server/routes.mjs` 的 `POST /projects/:id/versions`；详见 ARCHITECTURE §11.1
+- C6：`server/routes.mjs` 的 restore 路由（指针移动 + reseed，**不产生新版本**）
+- C7/C8：`server/routes.mjs` 的 publish 路由（重校验 + 422）；无发布记录表、无下线
+- C9/C9b：`server/intent.mjs` 的 `classifyIntent` / `guardReply`；`server/validate.mjs` 的 `validateApp`
+- C12b：`server/routes.mjs` 的 KV 路由
+- C13：`server/seed.mjs` 的 `SHOWCASE` / `TEMPLATES`
+- C15–C23：`server/kernel.mjs` 的 `resolveProvider`（单路由）；`server/db.mjs` 的四张表
+- 皮肤（不在矩阵里，是平台层能力）：`web/styles.css` 顶部四个令牌块 + `web/theme.ts`；ARCHITECTURE §11.3
 
 ## 4. lead 复核结论
 
@@ -70,7 +71,8 @@
 
 | 类 | 缺口 | 处置 |
 |---|---|---|
-| 今晚做 | 在线改代码并存为新版本；首页缩略图；发布页署名；竞速模式；简单修改不必走完整五步 | 见 ARCHITECTURE.md §11 |
-| 候补（没做完就留到之后） | 选元素 → 源码定位；生成应用的服务端数据 API | 前者依赖在线编辑，后者要改产物模型 |
+| 已做（2026-12-10 凌晨） | 在线改代码并存为新版本（C5）；简单修改不必走完整五步（build/edit）；两套皮肤 × 明暗 | `6407507` / `e2e76e6`；ARCHITECTURE §11.1–11.3 |
+| 今晚做 | 发布页署名；竞速模式（C15） | 落地后把这一行移到"已做" |
+| 候补（没做完就留到之后） | 选元素 → 源码定位；生成应用的服务端数据 API | 前者要把 cssPath 映射回文件 + 行号，后者要改产物模型 |
 | 明确不做（定位决定） | 账号/协作/组织（G7）、后端/DB/鉴权/支付生成（G4）、Bash/终端（G9）、插件市场与调度（G8） | 写进否决理由 |
 | 依赖外部服务，不在笔试范围 | 域名/下线（G3）、GitHub 同步（G5）、图片/视频生成（G4b） | 记入路线图 |

@@ -1,6 +1,6 @@
 # TruenoWork 架构文档
 
-> 版本对应 `2108bd5`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
+> 版本对应 `e2e76e6`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
 > 写作原则：**每个模块都写"否决了什么"**。只写选型理由是面试话术；写清为什么不选另一条路，接手者才能重新做判断。
 
 ## 0. 一分钟读懂
@@ -21,21 +21,22 @@
 
 ## 1. 模块地图（按一次请求的经过顺序）
 
-| 文件 | 行数 | 一句话职责 | 关键导出 |
+| 文件 | 一句话职责 | 关键导出 | 只依赖 |
 |---|---|---|---|
-| `server/index.mjs` | 38 | 入口：装 `/api` 路由与 `/view` 公开路由，托管 `web/dist`，启动前播种 + 复位僵死状态 | — |
-| `server/env.mjs` | 11 | 若存在 `.env` 则加载，不覆盖已有环境变量 | — |
-| `server/routes.mjs` | 470 | 全部 HTTP 面：项目 CRUD、SSE 生成、版本、KV、预览、发布、showcase | `router` `publicRouter` `WORK_DIR` `renderApp` |
-| `server/kernel.mjs` | 431 | **唯一和 pi 对话的地方**：系统提示词、工具白名单、一轮生成的生命周期 | `runTurn` `AGENT_TOOLS` `readWorkspace` `seedWorkspace` |
-| `server/intent.mjs` | 179 | 意图门卫：无工具的小模型分类，决定"该不该动手" | `classifyIntent` `guardReply` `answerQuestion` `turnMode` |
-| `server/validate.mjs` | 102 | QA 规则：能不能在浏览器跑起来的最低门槛 | `validateApp` |
-| `server/db.mjs` | 209 | 唯一数据入口：SQLite 四张表 | 项目/版本/消息/KV 的 async 函数 |
-| `server/seed.mjs` | 167 | 首次启动写入 showcase 成品与需求模板 | `seedIfNeeded` `SHOWCASE` `TEMPLATES` |
-| `server/publish.mjs` | 13 | 公开页的**失败态**外壳（未找到 / 无发布版本），纯静态不依赖前端资源 | `renderPublicPage` |
-| `web/App.tsx` | 192 | hash 路由 + 工作台骨架 + 发布/还原 | `App` |
-| `web/hooks.ts` | 146 | `useProject`：SSE 事件的归约器，前端唯一状态源 | `useProject` `Activity` `LiveTurn` |
-| `web/api.ts` | 91 | `/api` 调用封装 + SSE 读取 | `api` |
-| `web/components/*` | — | `ChatPanel` 对话与活动卡、`PreviewPane` 预览与选元素、`CodeView` 代码、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布 | — |
+| `server/index.mjs` | 入口：装 `/api` 路由与 `/view` 公开路由，托管 `web/dist`，8MB 请求体上限，启动前播种 + 复位僵死状态 | — | `routes` `seed` `env` |
+| `server/env.mjs` | 若存在 `.env` 则加载，不覆盖已有环境变量 | — | — |
+| `server/routes.mjs` | 全部 HTTP 面：项目 CRUD、SSE 生成、版本（含手动存版）、KV、预览、发布、showcase | `router` `publicRouter` `WORK_DIR` `workDir` `renderApp` | `kernel` `intent` `validate` `db` `publish` |
+| `server/kernel.mjs` | **唯一和 pi 对话的地方**：系统提示词（build/edit 两套）、工具白名单、一轮生成的生命周期 | `runTurn` `AGENT_TOOLS` `exposedAgentTools` `resolveProvider` `resolveThinkingLevel` `readWorkspace` `seedWorkspace` `isAppFile` `SYSTEM_PROMPT` `SYSTEM_PROMPT_EDIT` | `db`（只读路径）、`validate`、pi |
+| `server/intent.mjs` | 意图门卫：无工具的小模型分类，决定"该不该动手" | `classifyIntent` `guardReply` `answerQuestion` `turnMode` | pi-ai（一次性调用） |
+| `server/validate.mjs` | QA 规则：能不能在浏览器跑起来的最低门槛 | `validateApp` | — |
+| `server/db.mjs` | 唯一数据入口：SQLite 四张表 | 项目/版本/消息/KV 的 async 函数、`DB_PATH` | `node:sqlite` |
+| `server/seed.mjs` | 首次启动写入 showcase 成品与需求模板 | `seedIfNeeded` `SHOWCASE` `TEMPLATES` | `db` |
+| `server/publish.mjs` | 公开页的**失败态**外壳（未找到 / 无发布版本），纯静态不依赖前端资源 | `renderPublicPage` | — |
+| `web/App.tsx` | hash 路由 + 工作台骨架 + 发布/还原 + 手动存版后不跳预览 | `App` | 全部组件 |
+| `web/hooks.ts` | `useProject`：SSE 事件的归约器，前端唯一状态源 | `useProject` `Activity` `LiveTurn` | `api` |
+| `web/api.ts` | `/api` 调用封装 + SSE 读取 | `api` | — |
+| `web/theme.ts` | 皮肤/外观运行时：`<html>` 属性是唯一事实源，localStorage 只负责"刷新后还记得" | `useTheme` `setSkin` `setTheme` `getSkin` `getTheme` | react |
+| `web/components/*` | `ChatPanel` 对话与活动卡、`PreviewPane` 预览与选元素、`CodeView` **在线编辑器**、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布、`ThemeSwitch` 皮肤/外观切换 | — | — |
 
 **阅读顺序**：`index.mjs` → `routes.mjs` 的 `POST /projects/:id/run` → `kernel.mjs` 的 `runTurn` → `intent.mjs` → `validate.mjs` → `db.mjs`。这条线走完，系统的主干就全看过了。
 
@@ -83,7 +84,7 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 
 **为什么是完整快照而不是 git**：一个版本平均 3 个文件、几十 KB；快照让"预览 v2"、"还原到 v2"是一次 `SELECT`，不需要工作树、不需要处理未提交改动。否决 git 的原因不是能力不够，是它引入了一个**第二事实源**（仓库状态 vs 数据库状态），两者会对不上。
 
-**为什么消息事件也落盘**：刷新页面后对话里要能看到"当时产品经理梳理了什么、质检发现了什么"。`text_delta`、`thinking_delta`、`tool_start`、`done` 四类不落盘——前两者可由最终文本/活动卡重建，后两者是瞬时信号。
+**为什么消息事件也落盘**：刷新页面后对话里要能看到"当时产品经理梳理了什么、质检发现了什么"。不落盘的分两类：太碎可重建的（`text_delta`、`thinking_delta`、`tool_start`、`done`），以及直播专属的收尾信号（`version`、`no_version`、`error`）——后者的内容由同时写入的 assistant 消息或版本表承载，完整边界见 §8 的 SSE 表。
 
 ## 4. pi 集成（`kernel.mjs`）
 
@@ -101,7 +102,7 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 
 **模型选择**（`resolveProvider`）：有 `DEEPSEEK_API_KEY` 走 deepseek，模型 `ATOMS_MODEL`（默认 `deepseek-v4-flash`）；否则用 `DSH_NEWAPI_KEY` / `OPENAI_API_KEY` 走本地网关 `ATOMS_GATEWAY_URL`。两个都没有则抛错——不做任何静默降级到"假回复"。
 
-**系统提示词**（`SYSTEM_PROMPT`）分四段：做什么（单页原生 HTML/CSS/JS，禁 CDN）、怎么工作（五个必做步骤）、设计师模式（`[选中元素 …]` 前缀时的口吻与边界）、生成应用的规则（视觉系统、`localStorage` 持久化、单文件 ≤400 行）。它是**反引号模板字符串**，正文里不能出现反引号——曾因一个反引号让整个文件 `SyntaxError`。改完必须 `node --check server/kernel.mjs`。
+**系统提示词**（`SYSTEM_PROMPT`）分四段：做什么（单页原生 HTML/CSS/JS，禁 CDN）、怎么工作（五个必做步骤）、设计师模式（`[选中元素 …]` 前缀时的口吻与边界）、生成应用的规则（视觉系统、`localStorage` 持久化、每个 SVG 约 80 行以内）。它是**反引号模板字符串**，正文里不能出现反引号——曾因一个反引号让整个文件 `SyntaxError`。改完必须 `node --check server/kernel.mjs`。
 
 **防御纵深**：提示词里写"永远不要用 bash"（声明层）+ 工具白名单（能力层）+ 事件监听器检查 `tool_execution_start` 的工具名是否在白名单内，不在则记 `toolViolation` 并把本轮判为错误（检测层）。三层各自独立失效，不互相依赖。
 
@@ -159,7 +160,7 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 
 ## 8. REST API 与 SSE 事件表
 
-所有接口挂在 `/api` 下，请求体与响应都是 JSON；唯一的流式接口是 `run`。公开页 `/view/:slug` 不带 `/api` 前缀。
+所有接口挂在 `/api` 下，请求体与响应都是 JSON；唯一的流式接口是 `run`。公开页 `/view/:slug` 不带 `/api` 前缀。请求体上限在 `index.mjs` 全局设为 **8MB**（`express.json({ limit: '8mb' })`）——手动存版一次提交整份文件集，默认的 256KB 在一个稍大的 `app.js` 上就会撞到。
 
 | 方法与路径 | 作用 | 失败码 |
 |---|---|---|
@@ -167,11 +168,12 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | `GET /templates` | 需求模板 | — |
 | `GET /showcase` · `GET /showcase/:id/thumb` | 成品示例与其缩略图 | 404 |
 | `POST /showcase/:id` | 把成品复制成一个新项目 | 404 |
-| `GET /projects` · `POST /projects` | 列表 / 新建（`name` ≤80，`prompt` ≤4000） | 400 |
+| `GET /projects` · `POST /projects` | 列表 / 新建（`name` ≤80 否则 400；`prompt` 超过 4000 字**静默截断，不报错**） | 400 |
 | `GET /projects/:id` · `PATCH`（改名）· `DELETE` | 读（含 `messages`）/ 改名 / 删除 | 404；`DELETE` 在运行中 409 |
 | `GET /projects/:id/versions` · `GET …/versions/:n` | 版本列表 / 单个版本快照 | 404 |
 | `POST /projects/:id/versions/:n/restore` | 把 vN 的文件写回工作区，`current_version` 指向 N | 404；运行中 409 |
-| `POST /projects/:id/run` | **SSE**：跑一轮（门卫 → agent → 校验 → 版本） | 404 / 409（运行中）/ 400（空 prompt） |
+| `POST /projects/:id/versions` `{files, summary?}` | **手动存版**：`validateApp` 通过 → 写回工作区 → 新建版本（`model:'manual'`，`summary` 缺省"手动编辑代码"，≤200 字） | 404 / 409（运行中）/ 400（`files` 不是对象或含外来文件名）/ 422（校验有错误） |
+| `POST /projects/:id/run` | **SSE**：跑一轮（门卫 → agent → 校验 → 版本）；首轮 build，之后 edit | 404 / 409（运行中）/ 400（空 prompt） |
 | `GET` · `PUT` · `DELETE /projects/:id/kv[/:key]` | 生成应用的业务数据（值必须是字符串） | 404 / 400 / 413（超限） |
 | `GET /projects/:id/preview?n=` | 渲染后的 HTML 文档（预览、缩略图、公开页共用） | 404 |
 | `GET /projects/:id/files?n=` | 版本的原始文件与校验结果；`n=0` 返回空 | 404 |
@@ -186,18 +188,20 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 |---|---|---|---|
 | `start` | `projectId` | 否 | 流已建立 |
 | `intent` | `intent` `reason` `source` `mode` | 是 | 门卫判定。落盘不是为了渲染，是为了刷新后能恢复 `mode`（设计师归属） |
-| `guarded` | `intent` `text` | 是（另存一条 `assistant/text`） | 被拦下，不跑 agent |
-| `answered` | `text` | 是（同上） | 问答路线的回答 |
+| `guarded` | `intent` `text` | 否（另存一条 `assistant/text`） | 被拦下，不跑 agent。文本本身由那条 assistant 消息承载，刷新后照常显示 |
+| `answered` | `text` | 否（同上） | 问答路线的回答 |
 | `tool_start` | `tool` `args` | 否 | 文件内容已被 `sanitizeArgs` 抹掉，只留路径与字节数 |
 | `tool_end` | `tool` `isError` | 是 | |
 | `text_delta` / `thinking_delta` | `text` | 否 | 太碎，只发不存；最终文本以 `version.summary` / `text` 落盘 |
 | `plan` | `stage` `title` `items` | 是 | `brief` / `architecture` 两段 |
 | `validate` | `{ok, errors, warnings, stats}` | 是 | agent 调 `validate_app` 或轮次末兜底校验 |
 | `retry` | `attempt` `maxAttempts` `error` | 是 | pi 自动重试 |
-| `version` | `version` `summary` `validation` `durationMs` `model` | 是（另存一条 `assistant/version`） | 本轮产出 |
-| `no_version` | `error` | 是 | 跑完但没有文件 |
-| `error` | `message` | 是 | |
+| `version` | `version` `summary` `validation` `durationMs` `model` | 否（另存一条 `assistant/version`，并写 `versions` 表） | 本轮产出 |
+| `no_version` | `error` | 否 | 跑完但没有文件。只在直播里出现，刷新后看不到（见「已知限制」） |
+| `error` | `message` | 否 | 同上：只在直播里出现 |
 | `done` | `durationMs` | 否 | 流结束信号，前端据此解锁输入框 |
+
+**落盘规则的真实边界**（以 `routes.mjs` 为准）：只有走 `emit()` 的事件会写 `messages(role:'event')`；`guarded`/`answered`/`version`/`no_version`/`error`/`done` 走的是裸 `send()`，不写事件行。其中前三者的**内容**由同时写入的 assistant 消息承载，所以刷新后不丢；`no_version` 与 `error` 没有这样的副本，是直播专属——代价是"上一轮为什么失败"刷新后查不到，换来的是不把瞬时错误当历史污染对话流。
 
 `emit` 被 pi 的事件监听器**同步**调用，不能 `await`。所以落库失败只能 `.catch` 记日志——否则 unhandled rejection 会炸掉整个进程。
 
@@ -207,16 +211,19 @@ Vite + React 19 + TypeScript 的单页应用，hash 路由：`#/` 项目列表�
 
 ```
 App
-├─ 顶栏：品牌 · 状态灯 · 发布按钮
-└─ Workbench（key = 项目 id）
+├─ 顶栏：品牌 · 状态灯 · 皮肤/外观切换（紧凑） · 发布按钮
+├─ ProjectList（#/） 首页：品牌 hero + 皮肤/外观切换 · 新建表单 · showcase · 项目列表
+└─ Workbench（key = 项目 id，#/p/<id>）
    ├─ ChatPanel        对话：消息气泡、活动卡、思考流、输入框
    ├─ Stage（右栏）    预览 / 代码 / 素材 三个视图
    │  ├─ PreviewPane   iframe + 桌面/手机切换 + 选取模式
-   │  ├─ CodeView      只读源码 + 文件 tab + 校验错误
+   │  ├─ CodeView      在线编辑器：文件 tab + 可编辑文本区 + 校验错误 + 存为新版本
    │  └─ AssetsView    assets/*.svg 列表 + 灯箱
    ├─ VersionList      版本列表 + 恢复
    └─ PublishDialog    发布
 ```
+
+**样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局。令牌与皮肤机制见 §11.3。
 
 **状态只有一个来源**：`useProject(id)` 是唯一的状态容器，持有 `project`、`messages`、`files`、`validation`、`viewingVersion`、`live`。它暴露的 `send` / `stop` / `reload` / `viewVersion` 是组件改状态的**仅有途径**。组件之间不互相传状态——`Workbench` 之下没有任何兄弟组件间的回传链。
 
@@ -266,15 +273,75 @@ App
 
 ### 已有的扩展点（改一处即可，不必动全身）
 
+#### §11.1 在线编辑器：为什么是纯 `<textarea>`
+
+**背景**：对标 Atoms / v0 / Lovable，"代码只能看不能改"是被问得最多的缺口。早先不做的理由是"用户手改、agent 下一轮覆盖或冲突"。
+
+**决定**：边界不是"禁止手改"，而是**手改存成一个新的版本快照**，agent 下一轮以它为基线：
+
+| 规则 | 落点 | 为什么 |
+|---|---|---|
+| 手改 → `POST /projects/:id/versions` → 整份文件集存为新版本（`model:'manual'`） | `routes.mjs` 存版路由 | 存整份而非单文件：版本是"应用的完整状态"，单文件补丁会让"这一版是什么"变得要拼装 |
+| 存版前必过 `validateApp`，有错 422 拒绝 | 同上 | 与 agent 的 `validate_app`、发布接口是**同一个函数**，不存在"手改能存进去坏页面"的后门 |
+| 外来文件名 400 拒绝 | 同上 | 工作区只认 `isAppFile` 认的文件；不让人往 `work/` 塞任意路径 |
+| agent 运行中、查看历史版本、`current_version === 0` 时锁定编辑 | `App.tsx` 的 `editable` | agent 会 `write` 文件，谁后写谁赢，不能让两边同时动同一份工作区 |
+| 草稿只活在 `CodeView` 组件内；`files` 变了整份丢弃 | `CodeView.tsx` 的 `drafts` | 在刚被替换掉的代码上继续改是错的；切 tab/切视图草稿保留（同一次未完成的编辑） |
+| **手动存版不强制跳到预览** | `App.tsx` 的 `manualVersion` ref | 连续改几个文件的人正停在代码页，弹到预览等于把他踢出去；agent 存版则跳（用户在等结果） |
+
+**否决**：Monaco / CodeMirror（体积、独立文档模型、主题适配有损）；只存 diff（要还原就得重算，快照是 O(1)）；按文件存版（见上）。
+
+**被这条决定逼出来的规则**：**"跳不跳预览"由存版路径自己决定**。一开始写成了"`current_version` 一变就跳"，结果手动存版也跳——根因是"版本变了"这个事件不携带"谁变的"。修法不是加判断猜来源，而是让手动存版把自己的版本号放进 `manualVersion`，归约时对上号就不跳。
+
+#### §11.2 build / edit 双模式
+
+**背景**：build 提示词强制五步（brief → architecture → 设计 → 实现 → `validate_app` → `finish_turn`），一轮 ~53s。但项目有版本之后，大多数轮次是"把按钮改成蓝色"——走完整五步既慢又让活动卡里出现一堆和改动无关的计划。
+
+**决定**：流程段抽成 `HOW_TO_WORK = { build, edit }`，`SYSTEM_PROMPT_EDIT` 由 `SYSTEM_PROMPT_BASE` 做**一次文本替换**得到（`HOW_TO_WORK.build` → `HOW_TO_WORK.edit`），其余（角色、工具、安全边界）逐字相同。edit 三步：读+改最小变更 → 必过 `validate_app` → `finish_turn`；只有"新页面/新功能"才允许 `report_plan`。
+
+| 关注点 | 落点 | 为什么 |
+|---|---|---|
+| 选哪种模式 | `routes.mjs` 的 `run` 路由：`p.current_version === 0 && turnMode(prompt) !== 'design' ? 'build' : 'edit'` | 模式是**路由对项目的判断**，不是提示词自己的事；design 轮（选元素）永远是 edit |
+| build 提示词字节不变 | `SYSTEM_PROMPT = SYSTEM_PROMPT_BASE` | 已有行为零回归：加模式前的 e2e 全部继续有效 |
+| 顺序与结束 | `SYSTEM_PROMPT` 末尾 `Available tools: … Nothing else.`；越界工具 → `toolViolation` | 与工具白名单 `AGENT_TOOLS` 是两道独立的闸 |
+
+**实测**（`scripts/probe-save-edit.mjs`）：edit 轮 10.0s、0 个计划事件；build 轮 53.0s。
+
+**否决**：让 agent 自己决定走不走五步（它倾向走完，因为提示词写着"必须"）；两份完整提示词（其余段会漂移）。
+
+#### §11.3 皮肤与外观：令牌 + 闸门
+
+**背景**：用户要"方案一 ↔ 方案二两套皮肤切换，每套都有明暗"。四个组合 × 40 余个颜色语义，手抄必然漂移。
+
+**决定**：
+
+| 规则 | 落点 | 为什么 |
+|---|---|---|
+| `web/styles.css` 顶部四个令牌块是**唯一事实源**（方案一明 / 方案一暗 / 方案二明 / 方案二暗） | 选择器 `:root, [data-skin="one"]` / `[data-theme="dark"], [data-skin="one"][data-theme="dark"]` / `[data-skin="two"]` / `[data-skin="two"][data-theme="dark"]` | 检查器**解析 CSS**取值，不另抄一张表——抄表 = 第二份真相 |
+| 令牌块里只允许 `--x: …;` 与 `color-scheme` | `check-contrast.mjs` 结构化识别 | 规则块混进去会让"哪些是令牌"说不清 |
+| 派生色用 `color-mix(in srgb, var(--X) 12%, var(--panel))` 算，不手填 | 派生块 `--soft-*` / `--line-soft-*` / `--eng-ring` | 换主色时派生色自动跟 |
+| 组件只引用令牌；`#fff` 在深色底上一律换成 `--fg-inverse` | 第二道闸：字面颜色扫描 | 实测过：`code-editor.css` 用了四个从未定义的令牌（`--hover --line-strong --panel-2 --radius-pill`），**静默回退**到浏览器默认——没人发现 |
+| 白底保留项要写理由 | 注释 `白底保留项：…` 放在规则上一行，覆盖到空行为止 | 生成应用的画布恒为浅色，不随皮肤变暗——这是有意的，得留下为什么 |
+| 运行时事实源是 `<html data-skin data-theme>` | `web/theme.ts`，`useSyncExternalStore` | 首屏脚本、多标签页都可能改属性；让 React 跟着属性走，而不是属性跟着 React 走 |
+| 首屏脚本内联在 `<head>`，样式表之前 | `web/index.html` | 否则深色用户先看到一帧白底 |
+| 每个组合 `color-scheme` 各自声明 | 令牌块 | 滚动条、表单控件、`::selection` 跟系统语义走 |
+| 生成出来的应用**永远浅色** `#f6f7fb` | `routes.mjs` 的 `renderApp` | 产物不是平台的一部分；皮肤只管平台 |
+
+**验收就是闸门，闸门本身也被测**：`npm run check:contrast` = 224 组对比度（正文 ≥4.5、状态色 ≥4.5/≥3、选中态字/底成对、角色色在自己的 12% 底上 ≥4.5）+ 字面颜色扫描；`scripts/check-contrast.mutations.mjs` 往 CSS 里注入 6 种缺陷（规则里塞 `#000`、多行规则里塞 `#abc`、把 `--accent` 改成和底同色、豁免规则里加字面值……），要求每种都被**恰好抓到一次**、豁免项不被误伤。变异测试在红色基线上毫无意义（每种注入都"失败"），所以它第一步就要求干净基线通过。
+
+**否决**：CSS-in-JS / Tailwind（令牌要在 JS 里再抄一份，且首屏脚本读不到）；把令牌表写进检查器（漂移）；静态截图当验收（glm 收不了图，且截图不能回答"对比度够不够"）。
+
+**没证明的一点**：首屏脚本"无闪屏"是**结构性论证**（同步内联、早于样式表），没有录帧测量。
+
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|
 | agent 的行为规范 | `kernel.mjs` 的 `SYSTEM_PROMPT` | 提示词是一段文本，不散落在路由里 |
-| 给 agent 加/减工具 | `kernel.mjs` 的 `AGENT_TOOLS` **和** `SYSTEM_PROMPT` 里那行 `Available tools: …` | **两处**，不是一处：白名单传参与越界检测都读 `AGENT_TOOLS`（L299、L316），但提示词里的工具清单是手写的文本（L37），不会自动跟随 |
+| 给 agent 加/减工具 | `kernel.mjs` 的 `AGENT_TOOLS` **和** `HOW_TO_WORK` / `SYSTEM_PROMPT` 末尾那行 `Available tools: …` | **两处**，不是一处：白名单传参与越界检测都读 `AGENT_TOOLS`，但提示词里的工具清单是手写的文本，不会自动跟随 |
+| 改"一轮怎么干活"的流程 | `kernel.mjs` 的 `HOW_TO_WORK.build` / `HOW_TO_WORK.edit` | build 与 edit 两套提示词只在流程段不同，其余共用 `SYSTEM_PROMPT_BASE` |
 | 调整门卫判定的口径 | `intent.mjs` 的 `CLASSIFY_PROMPT` / `TRIVIAL_RE` / `INJECTION_RE` | 策略全在一个文件；`kernel` 不知道门卫存在 |
-| 增删 QA 规则 | `validate.mjs` 的 `validateApp` | 工具 `validate_app` 与发布接口调的是同一个函数，不存在两套标准 |
+| 增删 QA 规则 | `validate.mjs` 的 `validateApp` | 工具 `validate_app`、手动存版接口、发布接口调的是同一个函数，不存在两套标准 |
 | 加一种 SSE 事件 | 后端 `emit` 一处 + `hooks.ts` 的 `handleEvent` 一个 `case` | 归约器是唯一消费入口 |
 | 加一种角色的呈现 | `ActivityCard.tsx` 的 `TOOL_ROLE` / `STAGE_META` + CSS 一个 `--<role>` 令牌 | 归属规则在服务端，前端只查表 |
-| 换皮 | `styles.css` 的令牌块 | 组件只引用令牌，不写颜色字面值 |
+| 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3） |
 | 换模型 | 环境变量（`DEEPSEEK_API_KEY` / `ATOMS_MODEL` / `ATOMS_GATEWAY_URL`） | `resolveProvider` 是唯一读凭据的地方 |
 
 ### 否决方案（每一行都认真考虑过）
@@ -291,7 +358,7 @@ App
 | 预览 | 服务端无头浏览器截图 | 进程重、延迟高、无法交互 | `sandbox` iframe + `srcDoc` |
 | 前端状态 | Redux / Zustand / 多个 `useState` | 状态源越多，"一轮结束"越难对齐 | 单个归约器 `useProject` |
 | 实时通道 | WebSocket | 只需服务端→客户端单向；WS 要另管握手、心跳、重连 | SSE |
-| 代码视图 | Monaco / CodeMirror | 只读场景下 200KB 的编辑器是纯负担；且手改会被下一轮覆盖 | 自绘只读视图（在线编辑见 §12） |
+| 代码视图 | Monaco / CodeMirror | 200KB 的编辑器换来的高亮/折叠对 12 个文件以内的场景是负担；且会带来一份独立的文档模型要和 React 状态对齐 | 纯 `<textarea>`，等宽字体，Tab 插入两格（见 §11.1） |
 | 缩略图 | 无头浏览器截图 | 同"预览"一行 | iframe 渲染 `mode:'thumb'` |
 | 账号体系 | JWT / session | 笔试范围内没有多用户需求；引入后每一类接口都要加归属校验 | 单机单用户，信任模型写进 §10 |
 | 多 agent 协作 | 多个 pi session 互相传话 | pi 0.73 明确不做 sub-agents；编排层成本远高于收益 | 单会话 + 服务端逐条角色归属 |
@@ -303,11 +370,13 @@ App
 
 | 缺口 | 竞品 | 处置 |
 |---|---|---|
-| 选元素 → 源码定位 | Atoms / Lovable / v0 | **做**：属于"编辑体验" |
-| 在线改代码并存为新版本 | v0 / Lovable / DSH | **做**：只读是当下最常被问到的缺口 |
-| 首页缩略图、发布页署名 | Atoms / Lovable | **做**：属于"展示面" |
+| 选元素 → 源码定位 | Atoms / Lovable / v0 | **已做**：`PreviewPane` 选取模式，选中元素带路径发起 design 轮 |
+| 在线改代码并存为新版本 | v0 / Lovable / DSH | **已做**（§11.1）：只读是当下最常被问到的缺口 |
+| 简单修改不必走完整五步 | — | **已做**（§11.2）：edit 轮 10s vs build 53s |
+| 两套皮肤 × 明暗 | — | **已做**（§11.3）：令牌 + 对比度闸门 |
+| 首页缩略图 | Atoms / Lovable | **已做**：iframe 实时渲染 `mode:'thumb'`（静态截图被否决，见 §12 #12） |
+| 发布页署名 | Atoms / Lovable | **做**：属于"展示面" |
 | 竞速模式（多方案择优） | Atoms Race | **做**：属于"agent 能力" |
-| 简单修改不必走完整五步 | — | **做**：属于"顺滑度" |
 | 域名 / 下线 / GitHub 同步 | 三家都有 | 不做：依赖外部服务，部署由他人负责 |
 | 后端 / DB / 鉴权 / 支付生成 | 三家都有 | 不做：产物定位是静态页面 |
 | 账号、协作、评论 | Lovable / v0 | 不做：见 §10 |
@@ -329,7 +398,7 @@ App
 | 8 | 版本只存快照，无 diff | 看不出两版之间改了什么 | 对相邻快照做文本 diff，纯前端可做 |
 | 9 | 恢复只移动指针 | 恢复后若不继续对话，版本列表不体现"已恢复" | 可在 UI 上标记当前指针，不必建新版本 |
 | 10 | 一轮一个 session | 每轮重建 session 有固定开销 | 可接受：换来的是状态不串味 |
-| 11 | pi 包已更名 | `@mariozechner/pi-coding-agent` 已弃用，现为 `@earendil-works/pi-coding-agent` | 升级依赖并回归 `probe:tools` |
-| 12 | 缩略图靠 iframe 实时渲染 | 首页项目多时，同时渲染多个 iframe 有性能开销 | 改为发布/存版时生成静态图并落盘 |
+| 11 | 上一轮失败原因刷新即丢 | `no_version` 与 `error` 只走直播，不落事件行 | 要么给它们也写一条 `assistant/error`，要么接受（瞬时错误不进对话流） |
+| 12 | 缩略图靠 iframe 实时渲染 | 首页项目多时，同时渲染多个 iframe 有性能开销 | **决定保留**：静态 PNG 被否决——要无头浏览器、存版/发布时各生成一次、皮肤改了图不跟、且 glm 收不了图没法验收。项目数在几十以内时实时渲染可接受；真到上百个再做虚拟列表（只渲染视口内的卡片），仍比截图便宜 |
 
 其中 **#2** 值得单独说：这是目前最可能被真实使用撞到的限制。现在的项目对话都不长，所以没有暴露；一旦有人在一个项目里聊上几十轮，每轮都会把整段历史重新发给模型。修起来很简单，但窗口大小需要实测——窗口太小，agent 会忘记自己三轮前定的架构。
