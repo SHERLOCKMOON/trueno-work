@@ -1,6 +1,7 @@
 // web/components/ProjectList.tsx — 首页：模板起手 + 项目网格。没有账号体系，打开即用。
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { BRAND_PARTS, TAGLINE, FOOTER } from '../brand';
 import type { Project, Template } from '../types';
 
 type Props = { onOpen: (id: string) => void };
@@ -34,8 +35,8 @@ export function ProjectList({ onOpen }: Props) {
   return (
     <div className="home">
       <header className="home-hero">
-        <h1>Atoms <span>Demo</span></h1>
-        <p className="tagline">描述一个应用，看着它被一个虚拟团队搭出来：PM 梳理需求 → 架构师设计 → 工程师写代码 → QA 校验。</p>
+        <h1>{BRAND_PARTS[0]}<span>{BRAND_PARTS[1]}</span></h1>
+        <p className="tagline">{TAGLINE}</p>
       </header>
 
       <form className="new-app" onSubmit={(e) => { e.preventDefault(); create(name, prompt); }}>
@@ -82,6 +83,11 @@ export function ProjectList({ onOpen }: Props) {
           ))}
         </div>
       </section>
+
+      <footer className="home-footer">
+        <p>{FOOTER.line}</p>
+        {FOOTER.repoUrl && <a href={FOOTER.repoUrl} target="_blank" rel="noreferrer">源码仓库</a>}
+      </footer>
     </div>
   );
 }

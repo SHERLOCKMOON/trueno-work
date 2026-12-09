@@ -2,6 +2,7 @@
 // 路由只有两级：#/ → 项目列表；#/p/<id> → 工作台。
 import { Component, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from './api';
+import { BRAND } from './brand';
 import { useProject } from './hooks';
 import { ProjectList } from './components/ProjectList';
 import { ChatPanel } from './components/ChatPanel';
@@ -81,7 +82,7 @@ function Workbench({ id }: { id: string }) {
   return (
     <div className="workbench">
       <nav className="topbar">
-        <a className="brand" href="#/">←Atoms Demo</a>
+        <a className="brand" href="#/">←{BRAND}</a>
         <span className="topbar-status" title={provider}>
           <span className={`dot ${running ? 'running' : 'ok'}`} /> {running ? '生成中' : '就绪'}
         </span>
