@@ -44,6 +44,10 @@ export function PublishDialog({ projectId, version, onClose }: Props) {
               <button className="btn-primary" onClick={copy}>{copied ? '已复制' : '复制'}</button>
             </div>
             <a className="link" href={state.url} target="_blank" rel="noreferrer">在新标签打开 →</a>
+            {/* 纯 <a download>，不走 fetch+blob：服务端 Content-Disposition 已经定了文件名（slug-vN.html），
+                前端再拼一份就得维护两处命名。产物是单文件，file:// 双击能开。 */}
+            {' '}
+            <a className="link" href={`/api/projects/${projectId}/export?n=${version}`} download>下载 HTML ⤓</a>
           </>
         )}
         <div className="modal-actions">

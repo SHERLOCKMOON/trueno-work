@@ -378,6 +378,22 @@ export function workDir(projectId) {
   return path.join(WORK_DIR, sanitizeId(projectId));
 }
 
+// ---------- export：下载应用为一个 HTML 文件 ----------
+// 为什么单独一个路由而不是让前端拼 blob：文件集 → 单文档的规则（内联 css/js、素材转 data URI、去掉外链引用）
+// 全在 renderApp 一处，预览 / 公开页 / 下载共用同一份，不会出现"预览能看、下载下来缺图"的分叉。
+// 文件名用 slug 而不是项目名：项目名是用户随手输入的中文/空格/斜杠，进 Content-Disposition 要额外转义，slug 已经是安全的。
+router.get('/projects/:id/export', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const n = Number(req.query.n) || p.current_version;
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).json({ error: 'no version to export' });
+  const html = renderApp(v.files, { projectId: p.id, mode: 'export' });
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${p.slug}-v${v.n}.html"`);
+  res.send(html);
+});
+
 // ---------- HTML rendering ----------
 /** 素材文件（assets/*.svg）→ data URI。产物是单文档（srcdoc / 公开页），相对路径引用在 srcdoc 里必然 404，
  *  所以素材不能"放着让浏览器去取"，只能在渲染时内联。只支持 SVG：它是文本，能进 files 这个 JSON 字段，也是 agent
@@ -420,6 +436,9 @@ export function renderApp(files, { projectId, mode, kv }) {
   html = html
     .replace(/<link[^>]+href=["'](?:\.\/)?styles\.css["'][^>]*>/gi, '')
     .replace(/<script[^>]+src=["'](?:\.\/)?app\.js["'][^>]*><\/script>/gi, '');
+  // export：用户下载走的产物，一个文件在任何地方双击就能开（file://、任意静态托管）。
+  // 不注入 bootstrap：垫片是为工作台 iframe（opaque origin）和公开页服务的，离线文件用浏览器自己的 localStorage。
+  if (mode === 'export') return html;
   // bootstrap 注入到 <head> 最前面：必须在 app 代码之前拿到 localStorage 垫片。
   // KV 以 JSON 内联：是用户数据，要防 </script> 逃逸——序列化后把 < 转义，JSON.parse 侧不受影响。
   const kvJson = JSON.stringify(kv || {}).replace(/</g, '\\u003c');

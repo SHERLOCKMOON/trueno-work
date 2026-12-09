@@ -27,7 +27,7 @@ if (existsSync(WEB_DIST)) {
   app.use(express.static(WEB_DIST, { index: 'index.html', maxAge: '1h' }));
   app.get(/^(?!\/api\/|\/view\/).*/, (_req, res) => res.sendFile(path.join(WEB_DIST, 'index.html')));
 } else {
-  app.get('/', (_req, res) => res.type('text').send('Atoms Demo API is running. Build the web app with `npm run build` (or run `npm run dev:web` for the Vite dev server on :5173).'));
+  app.get('/', (_req, res) => res.type('text').send('TruenoWork API is running. Build the web app with `npm run build` (or run `npm run dev:web` for the Vite dev server on :5173).'));
 }
 
 app.use((err, _req, res, _next) => {

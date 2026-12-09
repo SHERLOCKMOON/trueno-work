@@ -245,6 +245,16 @@ try {
   await shot('06-publish');
   const pubResp = await fetch(pubUrl.startsWith('http') ? pubUrl : BASE + pubUrl);
   check(pubResp.status === 200, 'public page reachable', String(pubResp.status));
+  // 发布对话框里的「下载 HTML」：是 <a download>，href 指向当前版本的 export，取回来真的是附件且自包含
+  const dlHref = await evaluate(`(() => { const a = [...document.querySelectorAll('.modal a')].find(a => a.textContent.includes('下载 HTML')); return a ? a.getAttribute('href') : null; })()`);
+  check(dlHref !== null && new URL(dlHref, BASE).pathname === `/api/projects/${projectId}/export`, 'publish dialog has 下载 HTML link → export route', String(dlHref));
+  if (dlHref) {
+    const dl = await fetch(new URL(dlHref, BASE));
+    const cd = dl.headers.get('content-disposition') || '';
+    const dlHtml = await dl.text();
+    check(dl.status === 200 && /^attachment; filename="[\w-]+-v\d+\.html"$/.test(cd), 'download link returns attachment', cd);
+    check(!/<script[^>]+src=/i.test(dlHtml) && !/<link[^>]+href=["']styles\.css/i.test(dlHtml) && !/var MODE = /.test(dlHtml), 'downloaded file is self-contained, no workbench shim');
+  }
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await sleep(300);
