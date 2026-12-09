@@ -43,6 +43,7 @@ npm start &                  # 另开终端，服务在 8787
 npm run e2e                  # 48 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理
 npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成品上迭代出 v2→DELETE 清磁盘
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
+node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 4 张图）：真跑一轮 agent，建临时项目，结束时删
 ```
 
 ## 2. 它能做什么（已验证的能力）
