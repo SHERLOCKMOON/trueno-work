@@ -17,7 +17,8 @@ RUN npm install --no-save --no-audit --no-fund vite @vitejs/plugin-react typescr
  && rm -rf node_modules/vite node_modules/@vitejs node_modules/esbuild node_modules/rollup node_modules/@rollup node_modules/@rolldown node_modules/@esbuild
 
 COPY server/ ./server/
-COPY scripts/ ./scripts/
+# scripts/ 不进镜像：那是本地闸门与 e2e（check-syntax / e2e-browser / smoke-*），server 运行时不引用它们，
+# 而且 smoke-* 会直接调内核打模型，不该出现在生产容器里。
 
 # 数据目录必须落在挂载点上，否则容器重建即丢 SQLite（见 server/db.mjs 的 ATOMS_DATA_DIR）
 ENV NODE_ENV=production \
