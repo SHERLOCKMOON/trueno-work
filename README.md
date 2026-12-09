@@ -28,15 +28,15 @@ npm start                     # http://localhost:8787
 
 ```bash
 npm start &                  # 另开终端，服务在 8787
-npm run e2e                  # 36 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→清理
+npm run e2e                  # 48 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理
 ```
 
 ## 2. 它能做什么（已验证的能力）
 
 | 能力 | 说明 | 怎么验证的 |
 |---|---|---|
-| 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–20s | e2e「version appears after run」 |
-| 过程可见 | 左侧对话流实时显示 agent 的思考文本、每个工具调用（文件名 / 行数 / 校验结果）、耗时 | e2e「auto first run kicks off」+ 回放 |
+| 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–25s（含思考过程） | e2e「version appears after run」 |
+| 过程可见 | 左侧对话流实时显示 agent 的**思考过程**（流式、完成后折叠可回看）、每个工具调用（文件名 / 行数 / 校验结果）、耗时；agent 回复按 **Markdown** 渲染；架构报告默认展开，一键「调整架构」把要点带回输入框 | e2e「thinking text rendered」+「markdown rendered」+「调整架构 prefills」 |
 | 实时预览 | 生成完右侧 iframe 立即可用；文件 tab 可看源码 | e2e「preview iframe loads」 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
@@ -100,25 +100,38 @@ server/        后端（见架构图）
 web/           React SPA（App / hooks / api / components×7）
 scripts/
   check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
-  e2e-browser.mjs    无头 Chrome CDP 验收（36 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
+  e2e-browser.mjs    无头 Chrome CDP 验收（48 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
 Dockerfile / docker-compose.yml   阿里云部署用
 .env.example
 ```
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 36/36。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 48/48，连续 3 轮全过。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
-**可视化选取**：已完成（见 §2 表）；提交 `8e81720`。
+**可视化选取**：已完成（见 §2 表），提交 `8e81720`。
+**思考流 + Markdown + 架构审查卡**：提交 `36f34f5`。
+
+**验证记录（2026-12-09，`36f34f5`）**：e2e 48/48 × 3 轮（`data/e2e/run-chat{1,2,3}.log`，本地运行数据，不入库）。
+- 思考流：SSE 每轮捕获 `thinking_delta` 47 / 188 / 358 个事件，DOM 在 done 后字符数与 SSE 完全一致（160 / 697 / 1482），完成后自动折叠、点击回看。
+- Markdown：follow-up 回复渲染为 `<strong>`×2 + `<li>`×2，无裸 `**`。
+- 多轮历史回放（见下方"修过的 bug"）：真实链路单独实证——`data/verify-followup.mjs` 在 server 上跑 R1 → R2，R2 产出 version 2，DB 消息序列 `U … A:version U … A:version`，`index.html` 的 `<title>` 真的改成了「我的待办」（项目 `61202938…` 留档）。
+
+**修过的 bug（值得接手者知道）**：
+- **多轮历史回放从初始提交起就是残缺的**（两处叠加）：① `routes.mjs` 回放历史的 filter 只认 `kind:'text'` 的 assistant，而 DB 里 assistant 只有 `kind:'version'` → **assistant 历史一条都没进过回放**，模型每轮只看得到用户消息、看不到自己上轮做了什么；② kernel 回放 assistant 时缺 pi 的 `AssistantMessage.usage`，一旦真放进去，`session.prompt()` 开头的压缩检查就 0s 崩（`reading 'totalTokens'`）。A/B 实证：HEAD kernel + user-only 历史 → 16s 正常；HEAD kernel + 一条 assistant → 15ms 崩；修复版同输入 → 65s 正常。**之前所有"多轮"宣称都是残缺上下文下跑的**，文档里已更正。
 
 **缺口（按优先级）**：
 
 1. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
-2. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
-3. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
-4. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目。
+2. **回放的历史只有改动摘要，不是完整回答**（DB 没存 assistant 完整文本）；且回放的 `usage` 是零值 → `shouldCompact(0,…)` 恒 false，**长对话不会自动压缩**，最终撞上下文窗口。改法：`finish_turn` 落库时存完整文本 + `runTurn` 带出真实 usage。
+3. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
+4. **"可视化选取 → agent 真按选中元素改出新版本"没有自动化覆盖**：e2e 的 pick 段只验到 user 消息入库就停（有意为之，不浪费一轮生成）。
+5. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
+6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
+7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
+8. `Dockerfile` 在本机没有 Docker，**镜像构建未实测**（`2265f1e` 只验证了 `npm run build` 裸跑通过）。
 
-**验证记录（2026-12-09）**：提交 `8e81720`，e2e 最终 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
+**上一轮验证记录（2026-12-09，`8e81720`，可视化选取）**：e2e 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
 「clicked 选取 toggle」间歇失败的结论：3 轮均未复现（原始失败日志未保存）。根因判定为**路由切换时工作台整体重挂载的空窗**——`useProject` 的 load effect 先 `setProject(null)`（渲染「加载中…」，`.pick-toggle` 随之不在 DOM），要等 `GET /projects/:id` + `/files` 都回来才恢复；实测把该 GET 延迟 600ms，按钮就缺失 601–609ms，而 e2e 原先在 iframe 就绪后用一次性 `click` 找按钮，撞上空窗即失败。已把该步改成 `waitFor`（按钮存在且 `!disabled`）再点，并在失败时 dump 现场。
 顺带修掉一个独立的真实 bug：上一个项目晚到的 `load()`（`send` 收尾的 `setTimeout(load, 400)`）会把它的 project/messages 写进当前项目的工作台（名字、版本号串台；延迟旧 GET 1500ms 可确定性复现）。修法是 `<Workbench key={route.id}>`，切项目即重挂载。该 bug **不是**上述 e2e 失败的原因（复现时按钮始终在 DOM）。
 
