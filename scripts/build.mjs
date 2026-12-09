@@ -15,12 +15,15 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'web', 'dist');
+const tmp = path.join(root, '.tmp-esbuild');
+// esbuild 的 writeFile 不建父目录：目录不存在时它静默退回 stdin 模式，绕行就失效了
+fs.mkdirSync(tmp, { recursive: true });
 
 const r = spawnSync(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--config', 'web/vite.config.ts'], {
   cwd: root,
   stdio: 'inherit',
   // esbuild 临时文件放到项目内：绕开 DSH 托管 Temp 目录的句柄竞争（见文件头）
-  env: { ...process.env, TEMP: path.join(root, '.tmp-esbuild'), TMP: path.join(root, '.tmp-esbuild') },
+  env: { ...process.env, TEMP: tmp, TMP: tmp },
 });
 if (r.status !== 0) {
   console.error('\n✗ build failed — dist untouched, server keeps serving the previous bundle');
