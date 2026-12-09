@@ -1,0 +1,35 @@
+/* web/css/code-editor.css — 「代码」视图的在线编辑态。
+ * 独立成文件而不是并进 styles.css：styles.css 承载的是全站设计 token（两套皮肤 × 明暗），
+ * 这里只做"一个可编辑的代码区"这一件事，且只引用 token、不出现任何颜色字面量，
+ * 所以皮肤怎么换它都自动跟随。改编辑器不需要读懂全站样式，反之亦然。 */
+
+/* 编辑态：textarea 叠在行号栏上。行号与内容必须同一套字体度量，否则错位——
+   所以两者共用 .ce-metrics，字体、行高、字号只在这里定义一次。 */
+.ce-metrics {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.code-editor { flex: 1; min-height: 0; display: flex; background: var(--panel-2); position: relative; }
+.ce-gutter { flex-shrink: 0; width: 44px; padding-right: 10px; text-align: right; color: var(--ink-3); user-select: none; overflow: hidden; background: var(--panel-2); border-right: 1px solid var(--line); }
+/* 行号自己不滚动：让 gutter 和 textarea 在同一个滚动容器里由 JS 同步 scrollTop。
+   用 transform 同步而不是各自滚动，保证像素级一致、不抖。 */
+.ce-gutter-inner { padding-right: 10px; will-change: transform; }
+.code-editor textarea {
+  flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink);
+  padding: 0 12px 0 0; margin: 0; white-space: pre; overflow: auto; caret-color: var(--accent);
+}
+/* 焦点态落在容器上而不是 textarea 自己描边：textarea 占满整栏，自身描边会贴到视口边。 */
+.code-editor:focus-within { box-shadow: inset 0 0 0 1px var(--line-strong); }
+
+/* 工具条：保存 / 放弃 + 脏标记。放在 code-head 右侧，和"复制"同一排。 */
+.ce-bar { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ce-dirty { font-size: 11px; color: var(--warn); }
+.ce-dot { display: inline-block; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--accent); margin-left: 2px; vertical-align: middle; }
+.file-tab.dirty .size { color: var(--warn); }
+.ce-hint { font-size: 11px; color: var(--ink-3); padding-right: 8px; }
+
+/* 只读态的提示条：告诉用户为什么现在不能改（看历史版本 / agent 正在写），而不是把按钮灰掉了事 */
+.ce-locked { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: var(--hover); border-bottom: 1px solid var(--line); }

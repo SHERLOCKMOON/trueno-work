@@ -5,6 +5,9 @@ node_modules/
 web/dist/
 # esbuild 临时目录（scripts/build.mjs 把 TEMP 指到这里，绕开 DSH 托管 Temp 的句柄竞争）
 .tmp-esbuild/
+# 各类探针/子 agent 的临时数据目录与报告输出：是本机证据，不是源码
+.tmp-*/
+.tmp-reports/
 
 # runtime data (never commit)
 data/

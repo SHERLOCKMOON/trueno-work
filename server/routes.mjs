@@ -3,7 +3,7 @@ import { Router } from 'express';
 import path from 'node:path';
 import { rmSync } from 'node:fs';
 import * as db from './db.mjs';
-import { runTurn, readWorkspace, seedWorkspace, sanitizeId, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
+import { runTurn, readWorkspace, seedWorkspace, sanitizeId, isAppFile, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
 import { classifyIntent, guardReply, answerQuestion, turnMode } from './intent.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage } from './publish.mjs';
@@ -139,6 +139,45 @@ router.post('/projects/:id/versions/:n/restore', async (req, res) => {
   res.json({ project: await db.getProject(p.id) });
 });
 
+// 手动保存一版：用户在编辑器里改完代码点"保存"，把整份文件集落成一个新版本（不走 agent）。
+// 和 showcase/restore 一样落一条 kind:'version' 的 assistant 消息，下一轮 /run 的历史回放和前端的版本卡都认它。
+// 为什么先 409 再 400：项目在跑时工作区正在被 agent 改写，此刻接受任何提交都会让"用户以为保存了"和"工作区里是什么"分叉——
+// 这是状态冲突而不是参数错误，先报冲突客户端才知道该等而不是改请求。
+router.post('/projects/:id/versions', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+
+  const { files, summary } = req.body || {};
+  // 为什么逐值检查而不是交给 validateApp：validateApp 对非字符串只记 error，但 types 冲突时 req.body 可能根本不是对象
+  // （JSON 数组 / 字符串），那会在 Object.keys 上抛成 500——契约层的问题要在契约层挡，不劳烦 QA 规则。
+  if (!files || typeof files !== 'object' || Array.isArray(files) || Object.values(files).some((v) => typeof v !== 'string')) {
+    return res.status(400).json({ error: 'files (object) required' });
+  }
+  // 白名单外的 key 直接拒绝而不是像 seedWorkspace 那样静默跳过：客户端传了 evil.txt 说明它以为会被保存，
+  // 201 之后发现文件没了比 400 更难排查；列出来让调用方一眼看到是哪几个 key。
+  const foreign = Object.keys(files).filter((k) => !isAppFile(k));
+  if (foreign.length) return res.status(400).json({ error: `files contains keys outside the app file set (index.html, styles.css, app.js, assets/*.svg): ${foreign.join(', ')}` });
+
+  const validation = validateApp(files);
+  if (!validation.ok) return res.status(422).json({ error: 'files have validation errors', validation });
+
+  seedWorkspace(workDir(p.id), files);
+  const v = await db.addVersion({
+    projectId: p.id,
+    // summary 可选：不传就用中文默认值，和 agent 轮的 fallback（"已生成 N 个文件"）区分开——版本列表里一眼看出是手改的。
+    summary: typeof summary === 'string' && summary.trim() ? summary.trim().slice(0, 200) : '手动编辑代码',
+    files,
+    validation,
+    model: 'manual',
+    durationMs: 0,
+  });
+  // addVersion 已经把 current_version 推到新版本；再调 setCurrentVersion 是同一事实写两遍（source of truth 是 versions 行），
+  // 这里不重复写。之后落消息，前端刷新后回放出版本卡。
+  await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'version', content: { version: v.n, summary: v.summary, validation: v.validation } });
+  res.status(201).json({ project: await db.getProject(p.id), version: v });
+});
+
 // ---------- run (SSE) ----------
 router.post('/projects/:id/run', async (req, res) => {
   const p = await db.getProject(req.params.id);
@@ -222,12 +261,16 @@ router.post('/projects/:id/run', async (req, res) => {
       send({ type: 'done', durationMs: 0 });
       return;
     }
+    // 流程模式由这里决定（kernel 只认 mode，不猜）：没有版本 = 首建，走完整五步；已有应用 = 后续轮次，跳过计划卡。
+    // 设计模式（点选元素后说话）也按 edit：应用必然已存在（预览里才有东西可点），且用户说的是"改我看到的东西"。
+    const mode = p.current_version === 0 && turnMode(prompt) !== 'design' ? 'build' : 'edit';
     const result = await runTurn({
       projectId: p.id,
       cwd,
       prompt,
       emit,
       history,
+      mode,
     });
     if (result.files && Object.keys(result.files).length) {
       const v = await db.addVersion({

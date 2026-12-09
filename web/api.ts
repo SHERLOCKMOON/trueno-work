@@ -38,6 +38,14 @@ export const api = {
     fetch(`/api/projects/${id}/versions/${n}`).then((r) => json<{ version: Version }>(r)),
   restoreVersion: (id: string, n: string | number) =>
     fetch(`/api/projects/${id}/versions/${n}/restore`, { method: 'POST' }).then((r) => json<{ project: Project }>(r)),
+  // 在线编辑存新版本：不跑 agent，服务端校验通过才落盘。整份 files 一起提交——版本本来就是文件集快照，
+  // 只传 diff 会多出一份"怎样算出来的"的状态，没必要。
+  saveFiles: (id: string, files: Files, summary?: string) =>
+    fetch(`/api/projects/${id}/versions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ files, summary }),
+    }).then((r) => json<{ project: Project; version: Version }>(r)),
   getFiles: (id: string, n?: number) =>
     fetch(`/api/projects/${id}/files${n ? `?n=${n}` : ''}`).then((r) => json<{ files: Files; validation: Validation }>(r)),
   previewUrl: (id: string, n?: number) => `/api/projects/${id}/preview${n ? `?n=${n}` : ''}`,

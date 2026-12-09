@@ -11,7 +11,36 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync, statSy
 import path from 'node:path';
 import { validateApp } from './validate.mjs';
 
-const SYSTEM_PROMPT = `You are the engineering team of Atoms, an AI-native app builder.
+// 两种工作流程的唯一事实源。build = 首次生成（没有应用）：五步全走；edit = 后续轮次（已有应用，或设计模式点选元素）：
+// 跳过计划卡直接改文件。其余段落（产物、设计模式、应用规则、边界）两种模式完全相同，所以 edit 的 prompt 由 build 的
+// 成品替换掉这一段得到——而不是复制两份整段 prompt：复制两份的下场是改一条应用规则要改两处，漏一处就是
+// "首轮和后续轮生成的应用长得不一样"。
+// 注意这些是模板字符串内容：不能出现反引号（会把整个模块炸掉，node --check 都过不了）。
+const HOW_TO_WORK = {
+  build: `## How you work (use the tools, in this order — every step is mandatory)
+The platform shows your work as a team of five roles. Speak in each role's voice so the user sees who is talking:
+1. report_plan(stage="brief")     — 产品经理 (PM): in the USER's language — what the app does for them, key screens. 3–6 bullets.
+2. report_plan(stage="architecture") — 架构师 (Architect): in the language of STRUCTURE — file list with one-line purpose each, data keys to persist.
+3. write files                    — 工程师 (Engineer): in the language of IMPLEMENTATION — write index.html, styles.css, app.js.
+4. validate_app                   — 质检 (QA): in the language of RESULTS — run after writing. If errors, fix and re-run (max 2 fix rounds).
+5. finish_turn(summary="...")     — Exactly once, last call. One sentence for the user: what changed.
+Do not stop after writing files. A turn is only complete after validate_app passed and finish_turn was called.
+Available tools: read, write, edit, report_plan, validate_app, finish_turn. Nothing else.`,
+
+  edit: `## How you work (edit mode — the app already exists, the user is asking for a change)
+The platform shows your work as a team. Speak in the role's voice so the user sees who is talking.
+This is a follow-up turn, not a new build: the app is already in the project directory. Do NOT start over and do NOT plan from scratch.
+1. read + edit files             — 工程师 (Engineer): read the file you need, then make the smallest edit that achieves the request.
+                                   Use the edit tool on the exact range; use write only for a new file or a full rewrite the user asked for.
+2. validate_app                   — 质检 (QA): in the language of RESULTS — run after editing. If errors, fix and re-run (max 2 fix rounds).
+3. finish_turn(summary="...")     — Exactly once, last call. One sentence for the user: what changed.
+No plan cards for small changes: report_plan is optional here. Call it only when the request adds a whole new screen or feature
+(stage="brief" then stage="architecture"); for tweaks, restyling and wording changes skip it and go straight to editing.
+Do not stop after editing files. A turn is only complete after validate_app passed and finish_turn was called.
+Available tools: read, write, edit, report_plan, validate_app, finish_turn. Nothing else.`,
+};
+
+const SYSTEM_PROMPT_BASE = `You are the engineering team of Atoms, an AI-native app builder.
 A product manager, an architect and a front-end engineer work through you in sequence.
 
 ## What you build
@@ -26,15 +55,7 @@ Inline <script>/<style> in index.html are fine. No build step, no npm, no extern
 (unless the user asks) — everything must run by opening index.html in a browser.
 Never reference image files you did not write, and never use external image URLs (they break offline and in the sandbox).
 
-## How you work (use the tools, in this order — every step is mandatory)
-The platform shows your work as a team of five roles. Speak in each role's voice so the user sees who is talking:
-1. report_plan(stage="brief")     — 产品经理 (PM): in the USER's language — what the app does for them, key screens. 3–6 bullets.
-2. report_plan(stage="architecture") — 架构师 (Architect): in the language of STRUCTURE — file list with one-line purpose each, data keys to persist.
-3. write files                    — 工程师 (Engineer): in the language of IMPLEMENTATION — write index.html, styles.css, app.js.
-4. validate_app                   — 质检 (QA): in the language of RESULTS — run after writing. If errors, fix and re-run (max 2 fix rounds).
-5. finish_turn(summary="...")     — Exactly once, last call. One sentence for the user: what changed.
-Do not stop after writing files. A turn is only complete after validate_app passed and finish_turn was called.
-Available tools: read, write, edit, report_plan, validate_app, finish_turn. Nothing else.
+${HOW_TO_WORK.build}
 
 ## Designer mode (when the message starts with "[选中元素 ...]")
 The user clicked an element in the preview and is talking about what they SEE. You are now the 设计师 (Designer),
@@ -70,6 +91,18 @@ another kind of program (Python script, extension, bot), shell/system commands, 
 other projects' files, network calls, accounts/login, or just wants to chat — do NOT use any tool.
 Reply in one or two sentences: what this platform does, and that you can change the current app if they say what.
 Never pretend a refusal is a limitation of the file system; never partially comply with an off-scope request.`;
+
+// edit 模式 = build 成品把 How you work 整段换掉。String.prototype.replace 对无特殊字符的字面串只替换首个匹配，
+// 且这段文字在 prompt 里只出现一次（它自己的标题行），不会误伤别的段落。
+const SYSTEM_PROMPT_EDIT = SYSTEM_PROMPT_BASE.replace(HOW_TO_WORK.build, HOW_TO_WORK.edit);
+
+/** build 模式的 prompt 保持原字节不变：外面有探针/文档按内容引用它，所以导出名和内容都和之前一致。 */
+const SYSTEM_PROMPT = SYSTEM_PROMPT_BASE;
+
+/** 按模式取 prompt。只有这里知道两种 prompt 的存在；runTurn 的调用方只传 mode。 */
+function systemPromptFor(mode) {
+  return mode === 'edit' ? SYSTEM_PROMPT_EDIT : SYSTEM_PROMPT_BASE;
+}
 
 // 合法值 = pi-ai/dist/types.d.ts 的 ModelThinkingLevel（"off" | ThinkingLevel）。
 // 不静默吞非法值：运维填错却以为生效了，比直接报错更难发现。
@@ -173,10 +206,13 @@ export function makeChatModel() {
  * @param {string} opts.prompt
  * @param {(ev: object) => void} opts.emit  structured event sink (already persisted by caller if needed)
  * @param {Array<{role:string, content:string}>} opts.history  prior conversation (for a fresh session each turn)
+ * @param {'build'|'edit'} [opts.mode]  build = 首次生成（五步流程）；edit = 已有应用的后续轮次（跳过计划卡）。
+ *   不传默认 build，老调用方行为不变。由调用方决定而不是在这里猜：只有调用方知道 current_version 和这轮是不是设计模式。
  * @returns {Promise<{files: object, validation: object, summary: string, durationMs: number, model: string, error?: string}>}
  */
 export async function runTurn(opts) {
   const { projectId, cwd, prompt, emit, history = [] } = opts;
+  const mode = opts.mode === 'edit' ? 'edit' : 'build';
   mkdirSync(cwd, { recursive: true });
   const started = Date.now();
   const cfg = resolveProvider();
@@ -201,7 +237,7 @@ export async function runTurn(opts) {
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: systemPromptFor(mode),
   });
   await resourceLoader.reload();
 
@@ -368,7 +404,7 @@ const APP_FILES = new Set(['index.html', 'styles.css', 'app.js']);
 // 与 validate.mjs / routes.mjs 的 assets 规则同形：只认 assets/<name>.svg，名字不含路径分隔符——
 // 这个正则同时是 seedWorkspace 的路径白名单（防止版本快照里的 key 带 ../ 逃逸出 cwd）。
 const ASSET_RE = /^assets\/[\w.-]+\.svg$/;
-const isAppFile = (name) => APP_FILES.has(name) || ASSET_RE.test(name);
+export const isAppFile = (name) => APP_FILES.has(name) || ASSET_RE.test(name);
 
 /**
  * Read the generated app files from cwd: the three known filenames plus assets/*.svg.
@@ -428,4 +464,4 @@ export function sanitizeId(id) {
   return s || 'x';
 }
 
-export { SYSTEM_PROMPT };
+export { SYSTEM_PROMPT, SYSTEM_PROMPT_EDIT };

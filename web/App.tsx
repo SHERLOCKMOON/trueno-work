@@ -58,8 +58,12 @@ function Workbench({ id }: { id: string }) {
   const setStageView = (v: StageView) => { setView(v); sessionStorage.setItem(VIEW_KEY, v); };
   // 出了新版本而用户不在预览 → 自动回预览：生成完最想看的是结果，不是代码。只在"有版本之后"触发，
   // 首次加载（0→已有版本号）不算——那时候应该恢复用户上次看的视图。
+  // 例外：手动保存代码（v 是用户自己在代码页存的）不触发——人正停在代码页干活，被弹去预览是打断，
+  // 而且手动存版本往往要连着改几处。规则归属在"存版本的那条路径"上，而不是这个全局 effect 猜。
   const hadVersion = useRef(currentVersion > 0);
+  const manualVersion = useRef<number | null>(null);
   useEffect(() => {
+    if (manualVersion.current === currentVersion) { hadVersion.current = currentVersion > 0; return; }
     const fresh = hadVersion.current && currentVersion > 0 && !viewingVersion;
     hadVersion.current = currentVersion > 0;
     if (fresh && view !== 'preview') setStageView('preview');
@@ -140,7 +144,11 @@ function Workbench({ id }: { id: string }) {
               </button>
             ))}
             <span className="stage-spacer" />
-            {view === 'code' && currentVersion > 0 && <span className="stage-note">{viewingVersion ? `查看 v${viewingVersion} 的代码 · 只读快照` : `当前 v${currentVersion} · 只读`}</span>}
+            {view === 'code' && currentVersion > 0 && (
+              <span className="stage-note">
+                {viewingVersion ? `查看 v${viewingVersion} 的代码 · 历史快照` : running ? `v${currentVersion} · agent 生成中，暂不能手改` : `v${currentVersion}`}
+              </span>
+            )}
           </header>
           <div className="stage-body">
             {view === 'preview' && (
@@ -156,7 +164,18 @@ function Workbench({ id }: { id: string }) {
                 onError={showToast}
               />
             )}
-            {view === 'code' && <CodeView files={files} validation={validation} />}
+            {/* 可手改的条件：看的是当前版本、agent 没在跑。看历史时改了也没地方落（那不是工作区）；
+                agent 在跑时它正在 write 同一份文件，谁后写谁赢——两边不能同时动。 */}
+            {view === 'code' && (
+              <CodeView
+                projectId={id}
+                files={files}
+                validation={validation}
+                editable={currentVersion > 0 && !viewingVersion && !running}
+                onSaved={async (n) => { manualVersion.current = n; await reload(); showToast(`已保存为 v${n}`); }}
+                onSaveError={(m) => showToast(m)}
+              />
+            )}
             {view === 'assets' && <AssetsView files={files} />}
           </div>
         </section>
