@@ -28,7 +28,7 @@ npm start                     # http://localhost:8787
 
 ```bash
 npm start &                  # 另开终端，服务在 8787
-npm run e2e                  # 26 项检查：首页→生成→预览→KV 桥→发布→回放→清理
+npm run e2e                  # 36 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→清理
 ```
 
 ## 2. 它能做什么（已验证的能力）
@@ -38,6 +38,7 @@ npm run e2e                  # 26 项检查：首页→生成→预览→KV 桥�
 | 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–20s | e2e「version appears after run」 |
 | 过程可见 | 左侧对话流实时显示 agent 的思考文本、每个工具调用（文件名 / 行数 / 校验结果）、耗时 | e2e「auto first run kicks off」+ 回放 |
 | 实时预览 | 生成完右侧 iframe 立即可用；文件 tab 可看源码 | e2e「preview iframe loads」 |
+| 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
 | 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复本身产生新版本，历史不丢） | API |
 | 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
@@ -99,22 +100,27 @@ server/        后端（见架构图）
 web/           React SPA（App / hooks / api / components×7）
 scripts/
   check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
-  e2e-browser.mjs    无头 Chrome CDP 验收（26 项），自动清理测试项目
+  e2e-browser.mjs    无头 Chrome CDP 验收（36 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
 Dockerfile / docker-compose.yml   阿里云部署用
 .env.example
 ```
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 26/26。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 36/36。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
+**可视化选取**：已完成（见 §2 表）；提交 `8e81720`。
 
 **缺口（按优先级）**：
 
-1. 可视化编辑器：在预览里点选元素 → 定位到源码 → 对话修改。这是 Atoms 体验的核心一环，当前只有对话。
-2. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
-3. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
-4. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
+1. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
+2. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
+3. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
+4. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目。
+
+**验证记录（2026-12-09）**：提交 `8e81720`，e2e 最终 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
+「clicked 选取 toggle」间歇失败的结论：3 轮均未复现（原始失败日志未保存）。根因判定为**路由切换时工作台整体重挂载的空窗**——`useProject` 的 load effect 先 `setProject(null)`（渲染「加载中…」，`.pick-toggle` 随之不在 DOM），要等 `GET /projects/:id` + `/files` 都回来才恢复；实测把该 GET 延迟 600ms，按钮就缺失 601–609ms，而 e2e 原先在 iframe 就绪后用一次性 `click` 找按钮，撞上空窗即失败。已把该步改成 `waitFor`（按钮存在且 `!disabled`）再点，并在失败时 dump 现场。
+顺带修掉一个独立的真实 bug：上一个项目晚到的 `load()`（`send` 收尾的 `setTimeout(load, 400)`）会把它的 project/messages 写进当前项目的工作台（名字、版本号串台；延迟旧 GET 1500ms 可确定性复现）。修法是 `<Workbench key={route.id}>`，切项目即重挂载。该 bug **不是**上述 e2e 失败的原因（复现时按钮始终在 DOM）。
 
 ## 7. 可扩展点（怎么继续）
 
