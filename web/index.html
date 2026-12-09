@@ -3,6 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 首屏脚本：在样式表之前把 data-skin / data-theme 写到 <html> 上，避免深色用户看到一帧白底（闪屏）。
+         逻辑与 web/theme.ts 的 read() 同规则（白名单外的值回默认）；这里必须内联、不能 import——它要跑在任何模块之前。 -->
+    <script>
+      (function () {
+        try {
+          var d = document.documentElement;
+          var skin = localStorage.getItem('atoms:skin');
+          var theme = localStorage.getItem('atoms:theme');
+          d.setAttribute('data-skin', skin === 'two' ? 'two' : 'one');
+          d.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+        } catch (e) {}
+      })();
+    </script>
     <!-- 与 web/brand.ts 的 BRAND 同步；e2e 断言 document.title 以 TruenoWork 开头，漂移会被抓住 -->
     <title>TruenoWork — 描述即应用</title>
   </head>

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { BRAND_PARTS, TAGLINE, FOOTER } from '../brand';
+import { ThemeSwitch } from './ThemeSwitch';
 import type { Project, Template, Showcase } from '../types';
 
 type Props = { onOpen: (id: string) => void };
@@ -63,6 +64,7 @@ export function ProjectList({ onOpen }: Props) {
       <header className="home-hero">
         <h1>{BRAND_PARTS[0]}<span>{BRAND_PARTS[1]}</span></h1>
         <p className="tagline">{TAGLINE}</p>
+        <ThemeSwitch />
       </header>
 
       <form className="new-app" onSubmit={(e) => { e.preventDefault(); create(name, prompt); }}>

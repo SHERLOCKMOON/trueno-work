@@ -11,6 +11,7 @@ import { CodeView } from './components/CodeView';
 import { AssetsView, listAssets } from './components/AssetsView';
 import { VersionList } from './components/VersionList';
 import { PublishDialog } from './components/PublishDialog';
+import { ThemeSwitch } from './components/ThemeSwitch';
 import type { PickedElement } from './components/PreviewPane';
 import type { Version } from './types';
 
@@ -111,6 +112,7 @@ function Workbench({ id }: { id: string }) {
           <span className={`dot ${running ? 'running' : 'ok'}`} /> {running ? '生成中' : '就绪'}
         </span>
         <div className="topbar-actions">
+          <ThemeSwitch compact />
           <button className="btn-primary" disabled={!currentVersion} onClick={() => setPublishing(true)}>发布</button>
         </div>
       </nav>

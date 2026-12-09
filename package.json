@@ -18,7 +18,10 @@
     "probe:intent": "node --no-warnings=ExperimentalWarning scripts/probe-intent.mjs",
     "probe:gate": "node --no-warnings=ExperimentalWarning scripts/probe-gate-api.mjs",
     "probe:tools": "node --no-warnings=ExperimentalWarning scripts/probe-tools.mjs",
-    "scan:secrets": "node scripts/key-leak-scan.mjs"
+    "scan:secrets": "node scripts/key-leak-scan.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs && node scripts/check-contrast.mutations.mjs",
+    "probe:save": "node scripts/probe-save-edit.mjs",
+    "e2e:save": "node scripts/e2e-save-edit.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-coding-agent": "0.73.1",
