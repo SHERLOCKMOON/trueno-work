@@ -82,10 +82,13 @@ try {
   // ---- 1. 首页 ----
   await send('Page.navigate', { url: BASE + '/' });
   check(await waitFor(`document.querySelector('.home-hero') !== null`, 'home hero rendered'), 'home renders');
-  // 官方外壳层：品牌名四处同源（index.html title / hero / topbar / brand.ts），这里抓漂移
+  // 官方外壳层：品牌名四处同源（index.html title / hero / topbar / brand.ts），这里抓漂移。
+  // tagline 与 brand.ts 比对而不是查关键字：文案改了测试不该跟着碎，但页面上必须真是 brand.ts 那句。
+  // brand.ts 只是一行 `export const TAGLINE = '…'`，直接正则取值——避免 e2e 为了读一句文案去依赖 TS 加载器。
   const brand = await evaluate(`({ title: document.title, hero: document.querySelector('.home-hero h1')?.textContent, tagline: document.querySelector('.home-hero .tagline')?.textContent, footer: document.querySelector('.home-footer p')?.textContent ?? '' })`);
   log('brand:', JSON.stringify(brand));
-  check(brand.title.startsWith('TruenoWork') && brand.hero === 'TruenoWork' && (brand.tagline ?? '').includes('PM') && brand.footer.includes('TruenoWork'), 'brand shell: title/hero/tagline/footer consistent', JSON.stringify(brand));
+  const taglineSrc = fs.readFileSync(path.join('web', 'brand.ts'), 'utf8').match(/export const TAGLINE = '([^']+)'/)?.[1];
+  check(brand.title.startsWith('TruenoWork') && brand.hero === 'TruenoWork' && !!taglineSrc && brand.tagline === taglineSrc && brand.footer.includes('TruenoWork'), 'brand shell: title/hero/tagline/footer consistent', JSON.stringify(brand));
   const cards0 = await evaluate(`document.querySelectorAll('.project-card').length`);
   log('project cards on home:', cards0);
   await shot('01-home');
@@ -296,7 +299,9 @@ try {
   await send('Page.navigate', { url: BASE + '/#/' });
   await sleep(500);
   await send('Page.reload');
-  check(await waitFor(`document.querySelectorAll('.project-card').length >= ${cards0 + 1}`, 'home shows new project card'), 'home lists new project');
+  // 首页默认只露前 6 张卡，卡片数不随新建变化；按"新项目的 id 是否出现在缩略图 src 里"判定，
+  // 这样无论折叠与否都在验同一件事：新项目能在首页被看到
+  check(await waitFor(`[...document.querySelectorAll('.project-card .thumb iframe')].some((f) => f.src.includes(${JSON.stringify(projectId)}))`, 'home shows new project card'), 'home lists new project');
   await sleep(2500);
   const thumbCount = await evaluate(`document.querySelectorAll('.project-card .thumb iframe, .thumb iframe').length`);
   log('thumbnails rendered:', thumbCount);

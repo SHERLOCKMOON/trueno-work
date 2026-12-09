@@ -1,10 +1,16 @@
 // web/components/ProjectList.tsx — 首页：成品模板起手 + 项目网格。没有账号体系，打开即用。
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { BRAND_PARTS, TAGLINE, FOOTER } from '../brand';
 import type { Project, Template, Showcase } from '../types';
 
 type Props = { onOpen: (id: string) => void };
+
+/** 首屏默认露出的项目卡数量。首页不该随项目数无限长高，其余折叠进「显示全部」。 */
+const HOME_PROJECT_LIMIT = 6;
+/** 缩略图里 iframe 的画布尺寸（CSS 里 .thumb iframe 的 width/height 与此配套） */
+const THUMB_W = 1280;
+const THUMB_H = 800;
 
 export function ProjectList({ onOpen }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -14,6 +20,8 @@ export function ProjectList({ onOpen }: Props) {
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
 
   useEffect(() => {
     api.listProjects().then((r) => setProjects(r.projects)).catch((e) => setErr((e as Error).message));
@@ -48,6 +56,8 @@ export function ProjectList({ onOpen }: Props) {
     }
   };
 
+  const visible = projects?.slice(0, showAll ? undefined : HOME_PROJECT_LIMIT);
+
   return (
     <div className="home">
       <header className="home-hero">
@@ -62,26 +72,23 @@ export function ProjectList({ onOpen }: Props) {
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); create(name, prompt); } }}
-          placeholder="想做个什么？例如：一个记账本，能按分类记录支出，月底看饼图"
+          placeholder="一个记录每天喝水的小工具，一键打卡，一眼看出周几喝得最少"
           rows={3}
           autoFocus
         />
         <div className="new-app-foot">
-          <span className="muted">Enter 开始 · 首次生成约 10–30 秒</span>
-          <button type="submit" className="btn-primary" disabled={!prompt.trim() || busy}>{busy ? '创建中…' : '开始生成'}</button>
+          <button type="submit" className="btn-primary" disabled={!prompt.trim() || busy}>{busy ? '生成中…约 20 秒' : '开始生成'}</button>
         </div>
         {err && <p className="err">{err}</p>}
       </form>
 
       <section className="templates">
-        <h2>从成品开始 <span className="muted">点开即用，再用对话改</span></h2>
+        <h2>从成品开始</h2>
         {showcase === null && <p className="muted">加载中…</p>}
         <div className="showcase-grid">
           {showcase?.map((s) => (
             <button key={s.id} className="showcase-card" onClick={() => createFromShowcase(s)} disabled={busy} title={`用「${s.name}」开一个新应用`}>
-              <div className="thumb">
-                <iframe title={s.name} sandbox="" tabIndex={-1} src={api.showcaseThumbUrl(s.id)} loading="lazy" />
-              </div>
+              <Thumb src={api.showcaseThumbUrl(s.id)} title={s.name} />
               <div className="showcase-meta">
                 <strong>{s.name}</strong>
                 <span>{s.description}</span>
@@ -91,36 +98,72 @@ export function ProjectList({ onOpen }: Props) {
         </div>
         {templates.length > 0 && (
           <p className="template-links">
-            或从一个需求开始（会生成 10–30 秒）：
-            {templates.map((t, i) => (
-              <span key={t.id}>
-                {i > 0 && ' · '}
-                <button className="link" onClick={() => create(t.name, t.prompt)} disabled={busy} title={t.description}>{t.name}</button>
+            <button type="button" className="link" onClick={() => setShowTemplates((v) => !v)} aria-expanded={showTemplates}>
+              {showTemplates ? '收起 ↑' : '或者从一句话需求开始 →'}
+            </button>
+            {showTemplates && (
+              <span className="template-items">
+                {templates.map((t, i) => (
+                  <span key={t.id}>
+                    {i > 0 && ' · '}
+                    <button className="link" onClick={() => create(t.name, t.prompt)} disabled={busy} title={t.description}>{t.name}</button>
+                  </span>
+                ))}
               </span>
-            ))}
+            )}
           </p>
         )}
       </section>
 
       <section className="recent">
-        <h2>我的应用 <span className="muted">{projects ? projects.length : ''}</span></h2>
+        <h2>我的应用</h2>
         {projects === null && <p className="muted">加载中…</p>}
         {projects && projects.length === 0 && <p className="muted">还没有应用。从上面开始，或者点一个成品模板。</p>}
         <div className="project-grid">
-          {projects?.map((p) => (
+          {visible?.map((p) => (
             <ProjectCard key={p.id} p={p} onOpen={() => onOpen(p.id)} onDelete={async () => {
               if (!confirm(`删除「${p.name}」？所有版本和数据都会消失，不可恢复。`)) return;
-               await api.deleteProject(p.id).catch(() => {});
-               setProjects((ps) => ps?.filter((x) => x.id !== p.id) ?? ps);
+              await api.deleteProject(p.id).catch(() => {});
+              setProjects((ps) => ps?.filter((x) => x.id !== p.id) ?? ps);
             }} />
           ))}
         </div>
+        {projects && projects.length > HOME_PROJECT_LIMIT && (
+          <button type="button" className="link show-all" onClick={() => setShowAll((v) => !v)} aria-expanded={showAll}>
+            {showAll ? '收起' : `显示全部 ${projects.length} 个`}
+          </button>
+        )}
       </section>
 
       <footer className="home-footer">
         <p>{FOOTER.line}</p>
-        {FOOTER.repoUrl && <a href={FOOTER.repoUrl} target="_blank" rel="noreferrer">源码仓库</a>}
+        {FOOTER.repoUrl && <a href={FOOTER.repoUrl} target="_blank" rel="noreferrer">源码</a>}
       </footer>
+    </div>
+  );
+}
+
+/**
+ * 缩略图：把 1280×800 的真实页面等比缩小铺满 .thumb（16:10）。
+ * 缩放比例必须在 JS 里算：CSS 的 calc() 不能除以带单位的长度，所以「按容器宽缩放」写不成纯 CSS。
+ * 早先的 width:400% + scale(.25) 只在容器恰好 320px 宽时成立，容器一窄 iframe 就只剩一条。
+ */
+function Thumb({ src, title }: { src: string; title: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const frame = el.querySelector('iframe') as HTMLIFrameElement | null;
+    if (!frame) return;
+    const apply = () => { frame.style.transform = `scale(${el.clientWidth / THUMB_W})`; };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div className="thumb" ref={ref}>
+      <iframe title={title} sandbox="" tabIndex={-1} src={src} width={THUMB_W} height={THUMB_H} loading="lazy" />
     </div>
   );
 }
@@ -132,8 +175,10 @@ function ProjectCard({ p, onOpen, onDelete }: { p: Project; onOpen: () => void; 
   // 结果所有卡片都是无样式的。sandbox="" 下脚本不执行，bootstrap 无副作用。
   return (
     <div className={`project-card ${p.status === 'running' ? 'running' : ''}`}>
-      <div className="thumb" onClick={onOpen}>
-        {p.current_version ? <iframe title={p.name} sandbox="" tabIndex={-1} src={api.previewUrl(p.id, p.current_version)} loading="lazy" /> : <span className="muted">v{p.current_version}</span>}
+      <div className="thumb-click" onClick={onOpen} title={p.name}>
+        {p.current_version
+          ? <Thumb src={api.previewUrl(p.id, p.current_version)} title={p.name} />
+          : <div className="thumb"><span className="muted">尚无版本</span></div>}
       </div>
       <div className="project-meta">
         <button className="project-title" onClick={onOpen}>{p.name}</button>

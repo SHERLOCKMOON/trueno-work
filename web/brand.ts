@@ -1,11 +1,11 @@
-// web/brand.ts — 品牌文案的唯一来源。改名 / 改 slogan 只动这里，组件只引用。
-// 为什么不用 index.html 里写死：title / topbar / hero / footer 四处出现，散写会漂移。
+// web/brand.ts — 品牌文案单一来源（hero / footer 都从这里取，改文案只动这一处）
 export const BRAND = 'TruenoWork';
 /** hero 大标题的两截（后半截淡色）。拆分点由品牌决定，不由字符串长度猜。 */
 export const BRAND_PARTS: readonly [string, string] = ['Trueno', 'Work'];
-export const TAGLINE = '描述一个应用，看着它被一个虚拟团队搭出来：PM 梳理需求 → 架构师设计 → 工程师写代码 → QA 校验。';
+// 一句承诺，不讲机制：用户关心的是"我能得到什么"，不是背后有几个角色在跑
+export const TAGLINE = '说一句，应用就出来了';
 export const FOOTER = {
-  line: 'TruenoWork 是一个 agent 驱动的 vibe coding 平台：pi agent 内核 + DeepSeek 模型，对标 Atoms 的核心链路。',
-  // 部署后由主 agent 填；空字符串时 footer 不渲染链接
-  repoUrl: '',
+  line: `© ${new Date().getFullYear()} TruenoWork · 用一句话描述，得到能用的应用`,
+  // 置空字符串时 footer 不渲染链接
+  repoUrl: 'https://gitee.com/monthly_cutoff/trueno_work',
 };

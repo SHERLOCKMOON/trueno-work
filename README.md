@@ -21,8 +21,8 @@ npm start                     # http://localhost:8787
 
 要求 Node ≥ 22.13（用了内置 `node:sqlite`，无原生编译）。开发时 `npm run dev`（后端 watch）+ `npm run dev:web`（Vite :5173，代理 /api）。
 
-第一次打开首页会看到一个内置的「习惯打卡」示例项目（`server/seed.mjs`），点进去就能体验预览 / 版本 / 发布，
-不用先等一次生成。
+第一次打开首页：上面是 4 张「从成品开始」卡（番茄钟 / 数据面板 / 看板 / 待办清单，缩略图是真实渲染，点开 <50ms 出 v1，再用对话改），
+下面「我的应用」里有一个内置的「习惯打卡」示例项目（`server/seed.mjs`，两个版本），点进去能体验预览 / 版本 / 发布，不用先等一次生成。
 
 **部署到公网（阿里云轻量 / 任何有 Docker 或 Node 22 的 Linux）**：
 
@@ -41,6 +41,7 @@ node scripts/deploy.mjs root@<公网IP> --no-docker  # 兜底：宿主机 npm ci
 ```bash
 npm start &                  # 另开终端，服务在 8787
 npm run e2e                  # 48 项检查：首页→生成→预览→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理
+npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成品上迭代出 v2→DELETE 清磁盘
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
 ```
 
@@ -56,6 +57,8 @@ npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 +
 | 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复本身产生新版本，历史不丢） | API |
 | 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
 | 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
+| 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
+| 产物设计规范 | 系统提示里 6 条可执行规则（底色 / 字体栈 / 白卡 / 单一强调色 / hover+active+空状态+过渡 / 禁 emoji 图标+`alert()`），A/B 同一 prompt 各 2 次：旧提示 5/9、4–6 波动 → 新提示 8/9、8–8 稳定 | 见 §4 两条取舍的数字 |
 | 安全边界 | agent 没有 bash（工具白名单硬限制）；生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | 代码 + e2e「source verified」 |
 | 无登录 | 单机单用户模型，注册即用，零账号 | — |
 
@@ -71,7 +74,7 @@ Express 5 (单进程)  ── 静态托管 web/dist
   ├─ validate.mjs   产物校验（HTML 结构、脚本语法、体积上限）
   ├─ publish.mjs    预览/公开页 HTML 渲染（服务端内联 css/js + KV 引导脚本）
   ├─ db.mjs         node:sqlite：projects / versions / messages / kv
-  └─ seed.mjs       首次启动放一个示例项目
+  └─ seed.mjs       一句话需求模板（2 个）+ 成品模板加载器（server/showcase/*.json，启动校验，坏文件跳过）+ 首次启动放一个示例项目
         │
         ▼  pi session（cwd = data/work/<projectId>）
    DeepSeek API（或任意 OpenAI-compatible 网关）
@@ -135,11 +138,15 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 48/48，连续 3 轮全过。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 48/48（首页改版后 2026-12-09 20:30 一轮全过，日志 `data/e2e/browser-20261209-*.log`；改版前连续 3 轮全过）。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
 **思考流 + Markdown + 架构审查卡**：提交 `36f34f5`。
+**成品模板 + 产物设计规范**：提交 `7bf7689`（`npm run e2e:showcase`）。
 
+**验证记录（2026-12-09，`7bf7689`）**：
+- 成品秒开实测（本机 `:8787`，`POST /api/showcase/:id` 5 次）：39–46ms（首次 96ms 含冷启动），`current_version=1`、`status=idle`，消息流恰好 1 条 `assistant/version`；缩略图 `GET /showcase/pomodoro/thumb` 15ms / 18 KB。开项目不调模型，DELETE 后 `data/work/<id>` 一并消失。
+- `scripts/e2e-showcase.mjs`（`npm run e2e:showcase`）覆盖完整链路——开项目断言 201 / <1500ms / `model=showcase` → 消息流只有 1 条 version（没伪造 plan/write 事件）→ 缩略图与预览同一渲染管线（CSS 内联、无外链）→ 在成品上迭代一轮出 v2（守字体栈、无 `alert/confirm`）→ DELETE 清磁盘。写此文时的留存运行日志：2026-12-09 20:09 本机 31/31 ALL PASS（`data/e2e/showcase-20261209-2009.log`，`data/` 不入库，重跑 `npm run e2e:showcase` 即可复现）。A/B 数字见 §4。
 **验证记录（2026-12-09，`36f34f5`）**：e2e 48/48 × 3 轮（`data/e2e/run-chat{1,2,3}.log`，本地运行数据，不入库）。
 - 思考流：SSE 每轮捕获 `thinking_delta` 47 / 188 / 358 个事件，DOM 在 done 后字符数与 SSE 完全一致（160 / 697 / 1482），完成后自动折叠、点击回看。
 - Markdown：follow-up 回复渲染为 `<strong>`×2 + `<li>`×2，无裸 `**`。
@@ -148,6 +155,7 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 **修过的 bug（值得接手者知道）**：
 - **多轮历史回放从初始提交起就是残缺的**（两处叠加）：① `routes.mjs` 回放历史的 filter 只认 `kind:'text'` 的 assistant，而 DB 里 assistant 只有 `kind:'version'` → **assistant 历史一条都没进过回放**，模型每轮只看得到用户消息、看不到自己上轮做了什么；② kernel 回放 assistant 时缺 pi 的 `AssistantMessage.usage`，一旦真放进去，`session.prompt()` 开头的压缩检查就 0s 崩（`reading 'totalTokens'`）。A/B 实证：HEAD kernel + user-only 历史 → 16s 正常；HEAD kernel + 一条 assistant → 15ms 崩；修复版同输入 → 65s 正常。**之前所有"多轮"宣称都是残缺上下文下跑的**，文档里已更正。
 - **删项目不清磁盘 + 每个项目白建一个 pi 状态目录**（2026-12-09 用户问"项目存哪"时查出）。① `DELETE /projects/:id` 只删 DB 行，`data/work/<id>/` 留在盘上——e2e 跑几轮攒了 43 个孤儿目录；DB 层 `ON DELETE CASCADE` 本来是对的，漏的只是文件。修法：路由里 `rmSync(workDir)` 一行。② 更根本的：kernel 每项目建 `data/pi/<id>/` 给 pi 的 `AuthStorage.create` / `ModelRegistry.create`，但 key 是用 `setRuntimeApiKey` 放的——pi 源码注释明说 *not persisted to disk*——所以那个目录里永远只有一个 2 字节的 `{}`。这是把"pi 默认要文件"误当成"我们需要文件"。改用 pi 自带的 `AuthStorage.inMemory()` + `ModelRegistry.inMemory(authStorage)`（`modelsJsonPath=undefined` 时 `loadModels` 直接跳过读文件），`stateDir` 这个概念整个删掉。实证：真实生成一轮 16.9s / 154 个 SSE 事件 / 10 种类型全在，`data/pi` 零新增；DELETE 后 work 目录消失；e2e 48/48。
+- **首页项目卡缩略图从初始提交起就是无样式的**（`7bf7689`）。项目卡用 `srcdoc` 塞预览 HTML，里面的 `<link href="styles.css">` 按**父页**解析成 `/styles.css`，而那是 SPA 回退路由返回的 `index.html`（200 `text/html`），样式表解析失败 → 一直显示裸 HTML。改成 `iframe src="/projects/:id/preview?n="`：同源、走和预览完全一样的渲染管线（css/js 内联），iframe 文档自己有 URL 就不存在相对路径解析问题。成品卡缩略图同理走 `/showcase/:id/thumb`。
 
 **缺口（按优先级）**：
 
@@ -159,6 +167,8 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
 7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
 8. `Dockerfile` 在本机没有 Docker，**镜像构建未实测**（`2265f1e` 只验证了 `npm run build` 裸跑通过）。
+9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。该做的是生成/迭代完成时服务端用 headless Chrome 截一张 PNG 存起来，列表只发 `<img>`；没做的原因是 headless Chrome 要进 Docker 镜像（体积 + 镜像内中文字体），`8787` 这台裸机部署先绕开。
+10. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
 
 **上一轮验证记录（2026-12-09，`8e81720`，可视化选取）**：e2e 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
 「clicked 选取 toggle」间歇失败的结论：3 轮均未复现（原始失败日志未保存）。根因判定为**路由切换时工作台整体重挂载的空窗**——`useProject` 的 load effect 先 `setProject(null)`（渲染「加载中…」，`.pick-toggle` 随之不在 DOM），要等 `GET /projects/:id` + `/files` 都回来才恢复；实测把该 GET 延迟 600ms，按钮就缺失 601–609ms，而 e2e 原先在 iframe 就绪后用一次性 `click` 找按钮，撞上空窗即失败。已把该步改成 `waitFor`（按钮存在且 `!disabled`）再点，并在失败时 dump 现场。
@@ -169,4 +179,5 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 - **换模型**：`ATOMS_MODEL` + 网关 URL 即可，不需要改代码；`kernel.mjs` 的 `resolveProvider()` 是唯一入口。
 - **加工具**：`kernel.mjs` 的 `customTools` 数组 + `allowedToolNames` 白名单加一项，系统提示里加一句说明。
 - **加产物类型**：`validate.mjs` 当前只认 `index.html` 入口；要支持多页，在 `publish.mjs` 的路由里加 `<a>` 重写。
+- **换/加成品模板**：替换 `server/showcase/<id>.json`（从 `versions.files` 原样导出的 `{index.html, styles.css, app.js}`），在 `seed.mjs` 的 `SHOWCASE_META` 登记 id → 名称 / 描述 / 原始需求。启动时 `loadShowcase()` 读文件 + 过 `validateApp`，缺文件或校验不过就 `console.warn` 后跳过这张卡，不拖垮服务。前端不用改：首页列表来自 `GET /api/showcase`。
 - **多用户**：`projects.owner` + 中间件；所有 API 已经是 `/projects/:id/...` 形状，不用动路由。

@@ -44,23 +44,24 @@ a { color: var(--arch); text-decoration: none; }
 .btn-stop { background: var(--ink); color: #fff; padding: 6px 16px; border-radius: 8px; }
 
 /* ---------- 首页 ---------- */
-.home { max-width: 1080px; margin: 0 auto; padding: 56px 24px 80px; }
-.home-hero { text-align: center; margin-bottom: 36px; }
-.home-hero h1 { font-size: 40px; margin: 0 0 10px; letter-spacing: -.02em; font-weight: 700; }
+/* 字号只用四档：12 元信息 / 14 正文 / 18 卡片标题与小节标题 / 40 H1。灰（--ink-3）只给元信息，描述性文字用 --ink-2。 */
+/* 首屏目标：1400px 宽的窗口里 6 张卡 + 页脚一屏半内看完，所以上下留白收着给，内容才是主角 */
+.home { max-width: 1080px; margin: 0 auto; padding: 40px 24px 56px; }
+.home-hero { text-align: center; margin-bottom: 28px; }
+.home-hero h1 { font-size: 40px; margin: 0 0 10px; font-weight: 700; }
 .home-hero h1 span { color: var(--ink-3); font-weight: 400; }
-.tagline { color: var(--ink-2); margin: 0; font-size: 15px; }
+.tagline { color: var(--ink-2); margin: 0; font-size: 14px; }
 .new-app { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; box-shadow: var(--shadow); }
-.name-input { width: 100%; border: 0; outline: 0; padding: 6px 8px; font-weight: 600; font-size: 15px; background: transparent; }
+.name-input { width: 100%; border: 0; outline: 0; padding: 6px 8px; font-weight: 600; font-size: 14px; background: transparent; }
 .name-input::placeholder { color: var(--ink-3); font-weight: 400; }
-.prompt-input { width: 100%; border: 0; outline: 0; resize: vertical; padding: 4px 8px 8px; min-height: 72px; background: transparent; line-height: 1.6; }
+.prompt-input { width: 100%; border: 0; outline: 0; resize: vertical; padding: 4px 8px 8px; min-height: 72px; background: transparent; line-height: 1.6; font-size: 14px; }
 .prompt-input::placeholder { color: var(--ink-3); }
-.new-app-foot { display: flex; justify-content: space-between; align-items: center; padding: 8px 8px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.new-app-foot { display: flex; justify-content: flex-end; padding: 8px 8px 0; border-top: 1px solid var(--line); }
 .templates, .recent { margin-top: 40px; }
-.home-footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); text-align: center; font-size: 12px; color: var(--ink-3); line-height: 1.7; }
+.home-footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); text-align: center; font-size: 12px; color: var(--ink-3); line-height: 1.7; }
 .home-footer p { margin: 0 0 4px; }
 .home-footer a { color: var(--ink-2); }
-.templates h2, .recent h2 { font-size: 16px; font-weight: 600; margin: 0 0 14px; }
-.templates h2 .muted { font-weight: 400; font-size: 12px; margin-left: 8px; }
+.templates h2, .recent h2 { font-size: 18px; font-weight: 600; margin: 0 0 14px; }
 /* 成品模板卡：缩略图是真实渲染（iframe），卡片本身只是边框 + 名称行，视觉重量让给缩略图 */
 .showcase-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
 .showcase-card { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); display: flex; flex-direction: column; transition: border-color .15s, transform .15s; }
@@ -68,22 +69,27 @@ a { color: var(--arch); text-decoration: none; }
 .showcase-card:disabled { opacity: .6; cursor: not-allowed; }
 .showcase-card .thumb { border-bottom: 0; cursor: inherit; }
 .showcase-meta { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-top: 1px solid var(--line); }
-.showcase-meta strong { font-weight: 600; }
-.showcase-meta span { color: var(--ink-2); font-size: 12px; }
-/* 需求模板降级为一行文字链接：它是次级入口，不该和成品卡抢注意力 */
-.template-links { margin: 14px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.8; }
-.template-links .link { color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; padding: 0 1px; }
+.showcase-meta strong { font-weight: 600; font-size: 18px; line-height: 1.3; }
+.showcase-meta span { color: var(--ink-2); font-size: 14px; }
+/* 需求模板默认折叠成一条链接：它是次级入口，不该和成品卡抢注意力 */
+.template-links { margin: 14px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.8; }
+.template-links .link { color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; padding: 0 1px; font: inherit; }
 .template-links .link:hover:not(:disabled) { color: var(--ink); text-decoration-color: var(--ink-3); }
 .template-links .link:disabled { opacity: .5; cursor: not-allowed; }
+.template-items { margin-left: 8px; }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .project-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); transition: border-color .15s; }
 .project-card:hover { border-color: var(--ink-3); }
 .project-card.running { border-color: var(--eng); }
-.thumb { aspect-ratio: 16 / 10; background: #fff; border-bottom: 1px solid var(--line); overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.thumb iframe { width: 400%; height: 400%; transform: scale(.25); transform-origin: 0 0; border: 0; pointer-events: none; }
+/* 缩略图：.thumb 只负责 16:10 的坑和裁切，iframe 绝对定位到左上角，缩放比例由 ProjectList 的 Thumb 组件按容器宽算 */
+.thumb { position: relative; aspect-ratio: 16 / 10; background: #fff; border-bottom: 1px solid var(--line); overflow: hidden; cursor: pointer; }
+.thumb iframe { position: absolute; top: 0; left: 0; width: 1280px; height: 800px; transform-origin: 0 0; border: 0; pointer-events: none; }
+.thumb .muted { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .project-meta { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
-.project-title { font-weight: 600; flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-title { font-weight: 600; font-size: 18px; flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-meta .muted { font-size: 12px; }
+.show-all { display: block; margin: 14px auto 0; font-size: 14px; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
+.show-all:hover { color: var(--ink); }
 
 /* ---------- 工作台 ---------- */
 .workbench { height: 100%; display: flex; flex-direction: column; }

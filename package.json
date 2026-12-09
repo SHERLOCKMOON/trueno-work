@@ -14,6 +14,7 @@
     "start": "node --no-warnings=ExperimentalWarning server/index.mjs",
     "check": "node scripts/check-syntax.mjs",
     "e2e": "node --no-warnings=ExperimentalWarning scripts/e2e-browser.mjs",
+    "e2e:showcase": "node --no-warnings=ExperimentalWarning scripts/e2e-showcase.mjs",
     "scan:secrets": "node scripts/key-leak-scan.mjs"
   },
   "dependencies": {
