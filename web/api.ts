@@ -65,19 +65,24 @@ export const api = {
     }).then((r) => json<{ ok: boolean }>(r)),
   kvDelete: (id: string, key: string) =>
     fetch(`/api/projects/${id}/kv/${encodeURIComponent(key)}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r)),
+  /** 采用某条竞速 lane：把它设为当前版本（响应形状对齐 restoreVersion，另带 version）。 */
+  pickRace: (id: string, n: number) =>
+    fetch(`/api/projects/${id}/race/${n}/pick`, { method: 'POST' }).then((r) => json<{ project: Project; version: Version }>(r)),
 };
 
 /**
  * POST /run 并消费 SSE 流。fetch + ReadableStream 而不是 EventSource：
  * EventSource 只能 GET、不能带 body。每条 `data:` 行是一个 JSON 事件。
+ * path 参数：竞速（/race）和普通轮次（/run）共用同一套 SSE 解析，只是端点不同——不另抄一份解析器。
  */
 export async function runStream(
   id: string,
   prompt: string,
   onEvent: (ev: RunEvent) => void,
   signal?: AbortSignal,
+  path = 'run',
 ): Promise<void> {
-  const res = await fetch(`/api/projects/${id}/run`, {
+  const res = await fetch(`/api/projects/${id}/${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt }),

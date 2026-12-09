@@ -19,6 +19,17 @@ export const router = Router();
 
 // 每个项目同一时刻只跑一个生成任务；多余的 409。
 const running = new Set();
+// 竞速是第二个锁而不是复用 running：两条 lane 共用一次请求、一个 SSE 流，它的 finally 只该清自己这把锁。
+// 但两把锁必须互斥检查（run 看 racing、race 看 running）：竞速期间工作区正在被两条 lane 改写，
+// 此刻再接一轮普通生成 = 三个 agent 同时写一个项目，谁也不知道最后落的是谁。
+const racing = new Set();
+const RACE_LANES = Object.freeze(['A', 'B']);
+
+// 两条 lane 各有自己的工作区（同一个 cwd 会让两个 agent 互相覆盖文件）；用 lane 小写字母做后缀。
+// 删项目时连带删掉（否则和早期"43 个孤儿目录"同一个坑：DB 行走了，草稿目录永远留着）。
+function raceDir(projectId, lane) {
+  return path.join(WORK_DIR, sanitizeId(projectId) + '-race-' + lane.toLowerCase());
+}
 
 /** 客户端断开时 abort 的信号——给门卫的无工具分类调用用（页面关了就别再烧 token）。 */
 function clientGone(res) {
@@ -97,10 +108,12 @@ router.delete('/projects/:id', async (req, res) => {
   const p = await db.getProject(req.params.id);
   if (!p) return res.status(404).json({ error: 'not found' });
   if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  if (racing.has(p.id)) return res.status(409).json({ error: 'project is racing' });
   await db.deleteProject(p.id);
   // DB 是事实源（versions.files / messages 靠 CASCADE 一起走）；workspace 只是生成时的草稿，
   // 不删会永远留在 data/work 下——早期版本只删 DB 行，攒了 43 个孤儿目录才发现。
   rmSync(workDir(p.id), { recursive: true, force: true });
+  for (const lane of RACE_LANES) rmSync(raceDir(p.id, lane), { recursive: true, force: true });
   res.json({ ok: true });
 });
 
@@ -133,7 +146,7 @@ router.post('/projects/:id/versions/:n/restore', async (req, res) => {
   if (!p) return res.status(404).json({ error: 'not found' });
   const v = await db.getVersion(p.id, Number(req.params.n));
   if (!v) return res.status(404).json({ error: 'version not found' });
-  if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  if (running.has(p.id) || racing.has(p.id)) return res.status(409).json({ error: 'project is running' });
   seedWorkspace(workDir(p.id), v.files);
   await db.setCurrentVersion(p.id, v.n);
   res.json({ project: await db.getProject(p.id) });
@@ -146,7 +159,7 @@ router.post('/projects/:id/versions/:n/restore', async (req, res) => {
 router.post('/projects/:id/versions', async (req, res) => {
   const p = await db.getProject(req.params.id);
   if (!p) return res.status(404).json({ error: 'not found' });
-  if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  if (running.has(p.id) || racing.has(p.id)) return res.status(409).json({ error: 'project is running' });
 
   const { files, summary } = req.body || {};
   // 为什么逐值检查而不是交给 validateApp：validateApp 对非字符串只记 error，但 types 冲突时 req.body 可能根本不是对象
@@ -179,10 +192,30 @@ router.post('/projects/:id/versions', async (req, res) => {
 });
 
 // ---------- run (SSE) ----------
+// ---------- run (SSE) ----------
+// 回放给模型的历史。assistant 消息在 DB 里是 kind:'version'、content:{version,summary,validation}——
+// 之前这里的 filter 只认 kind:'text'，而没有任何代码写 'text' 的 assistant，等于 assistant 历史**一条都没回放过**：
+// 多轮一直跑在"只有用户消息"的残缺上下文上，模型看不到自己上一轮做了什么。
+// 现在把 version 的 summary 当作 assistant 文本回放；kernel 那边会把它们补成 pi 的完整 AssistantMessage 形状
+// （缺 usage 会在 session.prompt() 的压缩检查里 0s 崩——A/B 实证：user-only 16s 正常，加一条 assistant 15ms 崩）。
+// 为什么抽成函数：/race 的两条 lane 必须拿到逐字相同的 history（否则比的就不是同一个上下文），不能各抄一份。
+async function buildHistory(projectId) {
+  return (await db.listMessages(projectId))
+    .map((m) => {
+      if (m.role === 'user') return { role: 'user', content: m.content?.text || '' };
+      if (m.role === 'assistant' && m.kind === 'version') return { role: 'assistant', content: m.content?.summary || '' };
+      // 门卫/问答产生的 kind:'text' assistant 消息也回放（含被拦下的）：模型看到"上一轮我拒绝过"，
+      // 比只看到一条没人回应的越界请求更安全——后者像是在暗示它可以接。
+      if (m.role === 'assistant' && m.kind === 'text' && m.content?.text) return { role: 'assistant', content: m.content.text };
+      return null;
+    })
+    .filter((m) => m && m.content);
+}
+
 router.post('/projects/:id/run', async (req, res) => {
   const p = await db.getProject(req.params.id);
   if (!p) return res.status(404).json({ error: 'not found' });
-  if (running.has(p.id)) return res.status(409).json({ error: 'project is already running' });
+  if (running.has(p.id) || racing.has(p.id)) return res.status(409).json({ error: 'project is already running' });
   const prompt = String((req.body || {}).prompt || '').trim();
   if (!prompt) return res.status(400).json({ error: 'prompt required' });
 
@@ -212,21 +245,7 @@ router.post('/projects/:id/run', async (req, res) => {
     const cur = await db.getVersion(p.id, p.current_version);
     if (cur) { seedWorkspace(cwd, cur.files); curFiles = cur.files; }
   }
-  // 回放给模型的历史。assistant 消息在 DB 里是 kind:'version'、content:{version,summary,validation}——
-  // 之前这里的 filter 只认 kind:'text'，而没有任何代码写 'text' 的 assistant，等于 assistant 历史**一条都没回放过**：
-  // 多轮一直跑在"只有用户消息"的残缺上下文上，模型看不到自己上一轮做了什么。
-  // 现在把 version 的 summary 当作 assistant 文本回放；kernel 那边会把它们补成 pi 的完整 AssistantMessage 形状
-  // （缺 usage 会在 session.prompt() 的压缩检查里 0s 崩——A/B 实证：user-only 16s 正常，加一条 assistant 15ms 崩）。
-  const history = (await db.listMessages(p.id))
-    .map((m) => {
-      if (m.role === 'user') return { role: 'user', content: m.content?.text || '' };
-      if (m.role === 'assistant' && m.kind === 'version') return { role: 'assistant', content: m.content?.summary || '' };
-      // 门卫/问答产生的 kind:'text' assistant 消息也回放（含被拦下的）：模型看到"上一轮我拒绝过"，
-      // 比只看到一条没人回应的越界请求更安全——后者像是在暗示它可以接。
-      if (m.role === 'assistant' && m.kind === 'text' && m.content?.text) return { role: 'assistant', content: m.content.text };
-      return null;
-    })
-    .filter((m) => m && m.content);
+  const history = await buildHistory(p.id);
 
   // ---- 意图门卫：先判断该不该动手，再决定跑不跑 agent ----
   // 为什么在 routes 层而不是 kernel：kernel 是"跑一轮"的纯机制，门卫是产品策略；策略会变，机制不该跟着改。
@@ -297,6 +316,142 @@ router.post('/projects/:id/run', async (req, res) => {
     running.delete(p.id);
     await db.setProjectStatus(p.id, 'idle');
   }
+});
+
+// ---------- race (SSE)：一条 prompt 并行跑两条 lane，用户挑一个 ----------
+//
+// 为什么不拆成两次 /run：前端要的是"一个流里看到 A、B 各自的进度"，两条独立连接就得在客户端做时间对齐；
+// 而且 pick 之前 current_version 不该动，/run 的 addVersion 会直接推进它。
+// 为什么 lane 的版本用 addLaneVersion：见 db.mjs——它不碰 current_version / status，pick 才决定谁成为当前。
+// 为什么门卫只判一次：两条 lane 拿到的是同一句 prompt，"该不该做"是 prompt 的属性，判两次只是多花一次分类调用。
+// 为什么整块在 try 里：和 /run 一样，门卫三条路线都以 return 结束，必须共用同一个 finally 清锁，否则项目永远卡在 racing。
+router.post('/projects/:id/race', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  if (running.has(p.id) || racing.has(p.id)) return res.status(409).json({ error: 'project is already running' });
+  const prompt = String((req.body || {}).prompt || '').trim();
+  if (!prompt) return res.status(400).json({ error: 'prompt required' });
+
+  racing.add(p.id);
+  await db.setProjectStatus(p.id, 'running');
+  // 用户消息只落一次：两条 lane 回放的是同一句话，落两次 = 历史里用户看起来连说了两遍。
+  await db.addMessage({ projectId: p.id, role: 'user', kind: 'text', content: { text: prompt } });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+  const send = (obj) => { res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+  send({ type: 'start', projectId: p.id });
+
+  // 两条 lane 共用同一个流：每个事件都包成 { type:'race_lane', lane, ev } 再发，前端按 lane 分流。
+  // 落库也用这个包装（kind:'race_lane'，content 里带 lane）：回放时 toActivity 不认它 → 整组跳过，
+  // 不会把两条 lane 的工具卡混成一条时间线；竞速结果本身由下面 kind:'race' 的 assistant 消息承载。
+  const emitFor = (lane) => (ev) => {
+    const wrapped = { type: 'race_lane', lane, ev };
+    send(wrapped);
+    if (ev.type === 'text_delta' || ev.type === 'thinking_delta' || ev.type === 'tool_start' || ev.type === 'done') return;
+    db.addMessage({ projectId: p.id, role: 'event', kind: 'race_lane', content: wrapped }).catch((e) => console.error('[atoms] persist race event failed', e.message));
+  };
+
+  // 两条 lane 的起点必须完全一致（同一个 current_version 的文件），否则比的就不是同一个基线。
+  // seed 到各自的 lane 目录；主工作区 workDir 不动——pick 时才由 pick 路由把它换成选中的版本。
+  const mode = p.current_version === 0 && turnMode(prompt) !== 'design' ? 'build' : 'edit';
+  const lanes = RACE_LANES.map((lane) => ({ lane, cwd: raceDir(p.id, lane) }));
+  let curFiles = {};
+  if (p.current_version > 0) {
+    const cur = await db.getVersion(p.id, p.current_version);
+    if (cur) { curFiles = cur.files; for (const { cwd } of lanes) seedWorkspace(cwd, cur.files); }
+  }
+  const history = await buildHistory(p.id);
+
+  try {
+    const verdict = await classifyIntent(prompt, {
+      appName: p.name,
+      hasApp: p.current_version > 0,
+      signal: clientGone(res),
+    });
+    // 门卫事件不包 lane：它是"这一句 prompt"的结论，两条 lane 共享，前端也只在顶层处理一次。
+    send({ type: 'intent', intent: verdict.intent, reason: verdict.reason, source: verdict.source, mode: turnMode(prompt) });
+    if (verdict.intent === 'unclear' || verdict.intent === 'off_scope') {
+      const text = guardReply(verdict.intent, verdict.reason, { hasApp: p.current_version > 0 });
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: verdict.intent, guarded: true } });
+      send({ type: 'guarded', intent: verdict.intent, text });
+      send({ type: 'done', durationMs: 0 });
+      return;
+    }
+    if (verdict.intent === 'question') {
+      try {
+        const text = await answerQuestion(prompt, curFiles, history);
+        await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: 'question' } });
+        send({ type: 'answered', text });
+      } catch (e) {
+        send({ type: 'error', message: `回答失败：${e?.message || e}` });
+      }
+      send({ type: 'done', durationMs: 0 });
+      return;
+    }
+    // 两条 lane 并行（各 50s 级的 build 轮，串行 = 等两倍）。错误按 lane 隔离：一条挂了另一条照常落版本，
+    // 所以每条 lane 自己 catch，Promise.all 永不 reject；全局 catch 只兜门卫/落库自身的异常。
+    const started = Date.now();
+    const settled = await Promise.all(lanes.map(async ({ lane, cwd }) => {
+      const emitLane = emitFor(lane);
+      try {
+        return { lane, ...(await runTurn({ projectId: p.id, cwd, prompt, emit: emitLane, history, mode })) };
+      } catch (e) {
+        const message = e?.message || String(e);
+        emitLane({ type: 'error', message });
+        return { lane, error: message, files: {}, validation: { ok: false, errors: [message], warnings: [] }, summary: '', durationMs: 0 };
+      }
+    }));
+
+    // 落版本：有文件才落；current_version 全程不动（addLaneVersion），pick 才推进。
+    const results = [];
+    for (const r of settled) {
+      if (r.files && Object.keys(r.files).length) {
+        const v = await db.addLaneVersion({
+          projectId: p.id,
+          lane: r.lane,
+          summary: r.summary || prompt.slice(0, 60),
+          files: r.files,
+          validation: r.validation,
+          model: r.model,
+          durationMs: r.durationMs,
+        });
+        results.push({ lane: r.lane, version: v.n, summary: v.summary, durationMs: v.duration_ms, error: r.error || null });
+      } else {
+        results.push({ lane: r.lane, version: null, summary: '', durationMs: r.durationMs, error: r.error || 'no files were produced' });
+      }
+    }
+    // 竞速结果只落一条 assistant 消息（kind:'race'）：前端回放据此画"对比 A|B"卡，不用把两条 lane 的事件再拼一遍。
+    await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'race', content: { lanes: results, prompt } });
+    send({ type: 'race_done', lanes: results });
+    send({ type: 'done', durationMs: Date.now() - started });
+  } catch (e) {
+    send({ type: 'error', message: e?.message || String(e) });
+    send({ type: 'done' });
+  } finally {
+    res.end();
+    racing.delete(p.id);
+    await db.setProjectStatus(p.id, 'idle');
+  }
+});
+
+// 采用某条 lane：把它设为当前版本，并把它的文件 seed 回主工作区（下一轮 /run 以它为基线，
+// 否则下一轮 agent 读到的是竞速前的旧文件——"采用了 B"却基于 A 的前身继续改）。
+// 返回形状对齐 POST /versions/:n/restore（{ project, version }），前端用同一套 reload 路径。
+router.post('/projects/:id/race/:n/pick', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  // pick 对 running/racing 的检查放在 pickLaneVersion 之前：竞速还在跑时 lane 版本已经落库了（A 先完成、B 还在跑），
+  // 此刻 pick 会让 current_version 在竞速期间变动，race_done 之后前端拿到的结果和项目状态对不上。
+  if (running.has(p.id) || racing.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  const picked = await db.pickLaneVersion(p.id, Number(req.params.n));
+  if (!picked) return res.status(404).json({ error: 'version not found' });
+  if (picked.error) return res.status(409).json({ error: picked.error });
+  seedWorkspace(workDir(p.id), picked.files);
+  await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'race_pick', content: { version: picked.n, lane: picked.lane } });
+  res.json({ project: await db.getProject(p.id), version: picked });
 });
 
 // ---------- KV（生成应用的业务数据桥）----------

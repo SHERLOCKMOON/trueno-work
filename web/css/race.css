@@ -1,0 +1,53 @@
+/* web/css/race.css — 竞速对比面板（RacePanel.tsx）专用样式。
+   和 code-editor.css 同理：只被一个组件用到的规则不放全局 styles.css；
+   颜色一律用 styles.css 的 token（含 color-mix 派生），不写字面色值——主题/皮肤切换才跟着走。 */
+
+.race { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.race-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+
+.race-lane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); }
+.race-lane.is-running { box-shadow: inset 0 2px 0 var(--eng); }
+.race-lane.is-error { box-shadow: inset 0 2px 0 var(--bad); }
+
+.race-head { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); flex-shrink: 0; font-size: 12px; }
+.race-letter { font-family: var(--mono); font-weight: 700; font-size: 13px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-sm); background: var(--ink); color: var(--fg-inverse); }
+.race-status { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-family: var(--mono); font-size: 11px; }
+.race-pick { margin-left: auto; }
+
+.race-summary { margin: 0; padding: 6px 12px; font-size: 12px; line-height: 1.5; color: var(--ink-2); border-bottom: 1px solid var(--line); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.race-error { margin: 0; padding: 6px 12px; font-size: 12px; line-height: 1.5; color: var(--bad); border-bottom: 1px solid var(--line-soft-bad); background: var(--soft-bad); }
+
+.race-preview { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.race-preview .preview-compact { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0; border: 0; }
+.race-preview .preview-compact .preview-head { display: none; }
+
+.race-wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 20px; text-align: center; color: var(--ink-3); background: repeating-linear-gradient(135deg, transparent 0 12px, var(--empty-stripe) 12px 24px); font-size: 12px; }
+.race-snippet { margin: 0; max-width: 100%; max-height: 4.8em; overflow: hidden; font-family: var(--mono); font-size: 11px; line-height: 1.2; color: var(--ink-2); white-space: pre-wrap; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+
+/* 窄屏：两列竖排（并排两个 iframe 在手机宽度下各只剩不到 200px，比不出差别） */
+@media (max-width: 720px) {
+  .race-cols { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; overflow-y: auto; }
+}
+
+/* ---- 左栏（ChatPanel）里的竞速元素：输入框开关 / 进行中进度条 / 回放结果卡 ---- */
+
+/* 开关态用 accent 描边而不是填充：填充态在这个位置会被误认成"主按钮"，和旁边的发送抢注意力。 */
+.btn-race-toggle { padding: 6px 10px; border-radius: var(--radius); border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.btn-race-toggle:hover { background: var(--hover); color: var(--ink); }
+.btn-race-toggle.on { border-color: var(--accent); color: var(--accent); background: var(--soft-accent); }
+
+.race-strip { display: flex; gap: 6px; margin: 0 0 8px; flex-wrap: wrap; }
+.race-strip-lane { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--radius-pill); font-size: 11px; color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line); font-family: var(--mono); }
+.race-strip-lane.is-error { color: var(--bad); border-color: var(--line-soft-bad); background: var(--soft-bad); }
+.race-strip-lane.is-done { color: var(--ok); border-color: var(--line-soft-eng); background: var(--soft-eng); }
+
+.bubble.race-card { background: var(--panel-2); }
+.race-card-body { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.race-card-title { font-size: 11px; font-weight: 600; color: var(--ink-3); letter-spacing: .02em; }
+.race-card-row { display: grid; grid-template-columns: 20px auto 1fr auto; align-items: center; gap: 8px; font-size: 12px; line-height: 1.5; }
+.race-card-row.is-error .race-card-summary { color: var(--bad); }
+.race-card-summary { color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.race-card-time { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
+.race-card-body .btn-ghost { align-self: flex-start; }
+
+.bubble.race-pick-card { font-size: 12px; color: var(--ink-2); gap: 6px; flex-wrap: wrap; }

@@ -1,10 +1,11 @@
 // web/components/ChatPanel.tsx — 左栏：消息流（用户气泡 / assistant 版本卡 / 回放的活动卡）+ 输入框。
 import { useEffect, useRef, useState } from 'react';
-import type { Message, Intent, TurnMode } from '../types';
+import type { Lane, Message, RaceLaneResult, Intent, TurnMode } from '../types';
 import type { LiveTurn } from '../hooks';
 import { ActivityCard } from './ActivityCard';
 import { Markdown } from './Markdown';
 import type { PickedElement } from './PreviewPane';
+import { describeLocation, type Location } from '../locate';
 
 /** 门卫判定 → 用户看得懂的短标签。措辞是产品文案：说"没动手"而不是"拒绝"，说"不清楚"而不是"非法"。 */
 const INTENT_LABEL: Record<Intent, string> = {
@@ -20,12 +21,19 @@ type Props = {
   messages: Message[];
   live: LiveTurn | null;
   running: boolean;
-  onSend: (text: string) => void;
+  /** opts.race = 竞速发送：同一句 prompt 并行跑 A/B 两条 lane。 */
+  onSend: (text: string, opts?: { race?: boolean }) => void;
   onStop: () => void;
   onRename: (name: string) => void;
   /** 用户在预览里点选的元素（附在下次发送的 prompt 里）；null = 没有 */
   picked: PickedElement | null;
   onClearPick: () => void;
+  /** 选中元素在源码里的位置（父组件用 locateElement 算好传进来）。这里只展示不计算：定位规则只活在 web/locate.ts 一处。 */
+  pickedLocation?: Location | null;
+  /** 点 chip 上的定位 → 中栏切到代码并跳到那一行。 */
+  onJumpToSource?: () => void;
+  /** 回放的竞速卡上点「对比 A|B」：让中栏切到竞速对比视图。 */
+  onCompare?: () => void;
 };
 
 /** 「调整架构」把架构原文带回输入框的模板；用户只填最后一行「我的要求」。 */
@@ -51,10 +59,13 @@ export function pickContext(el: PickedElement): string {
   return `[选中元素 ${bits.join(' · ')}]`;
 }
 
-export function ChatPanel({ projectName, messages, live, running, onSend, onStop, onRename, picked, onClearPick }: Props) {
+export function ChatPanel({ projectName, messages, live, running, onSend, onStop, onRename, picked, onClearPick, pickedLocation, onJumpToSource, onCompare }: Props) {
   const [text, setText] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
+  // 竞速开关：开着时下一次发送走 /race（两条 lane 并行）。发完自动关——竞速是"这一句我想多看一个方案"的临时选择，
+  // 不是常驻模式；忘了关会让后面每一句都花双倍 token。
+  const [raceMode, setRaceMode] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stickBottom = useRef(true);
@@ -78,8 +89,9 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
     const t = text.trim();
     if (!t || running) return;
     // 选中元素作为前缀而不是拼进用户文本：用户气泡里只显示他打的话，元素上下文由 agent 消费。
-    onSend(picked ? `${pickContext(picked)}\n${t}` : t);
+    onSend(picked ? `${pickContext(picked)}\n${t}` : t, raceMode ? { race: true } : undefined);
     setText('');
+    setRaceMode(false);
     onClearPick();
   };
 
@@ -133,6 +145,17 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
       // guarded = 门卫拦下（没跑 agent）。用一个"没动手"的小标签解释：否则用户以为 AI 只是懒得改。
       const tag = m.content.guarded ? <span className="guard-tag">没动手 · {INTENT_LABEL[m.content.intent ?? 'unclear']}</span> : null;
       rows.push(<div key={`a${i}`} className={`bubble assistant${m.content.guarded ? ' guarded' : ''}`} data-intent={m.content.intent}>{tag}<div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
+    } else if (m.kind === 'race') {
+      rows.push(<div key={`r${i}`} className="bubble assistant race-card"><RaceCard lanes={m.content.lanes} onCompare={onCompare} /></div>);
+    } else if (m.kind === 'race_pick') {
+      const pick = m.content;
+      const cur = pick.version;
+      rows.push(
+        <div key={`rp${i}`} className="bubble assistant race-pick-card">
+          <span className="tag">v{cur}</span> 已采用竞速方案 {pick.lane ?? ''}，后续生成以它为基线
+          <span className="time">{fmtTime(m.created_at)}</span>
+        </div>,
+      );
     }
   });
   flushGroup('g-end');
@@ -166,6 +189,16 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
             <span className="pick-chip-tag">&lt;{picked.tag}&gt;</span>
             <code>{picked.path}</code>
             {picked.text && <span className="pick-chip-text">{picked.text}</span>}
+            {/* 定位：找到 → 可点按钮跳到源码行；找不到 → 灰字说明原因（脚本生成的元素源码不在 HTML 里）。
+                绝不在找不到时显示一个猜测的行号：错的行号比没有行号更伤信任。 */}
+            {pickedLocation?.kind === 'found' && onJumpToSource && (
+              <button type="button" className="pick-chip-loc" onClick={onJumpToSource} title={`点击跳到 ${pickedLocation.file} 第 ${pickedLocation.line} 行（${pickedLocation.how}）`}>
+                {pickedLocation.file}:{pickedLocation.line} ↘
+              </button>
+            )}
+            {pickedLocation?.kind === 'none' && (
+              <span className="pick-chip-noloc" title="这个元素在 HTML 源码里没有对应的标签">{describeLocation(pickedLocation)}</span>
+            )}
             <button type="button" className="pick-chip-x" onClick={onClearPick} title="移除">×</button>
           </div>
         )}
@@ -176,17 +209,68 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
           }}
-          placeholder={running ? '生成中…' : '描述需求，Enter 发送，Shift+Enter 换行'}
+          placeholder={running ? (live?.race ? '竞速中（A / B 两条方案并行）…' : '生成中…') : raceMode ? '竞速：同一句需求并行出 A / B 两个方案，发完后对比再选' : '描述需求，Enter 发送，Shift+Enter 换行'}
           rows={2}
           disabled={running}
         />
         {running ? (
           <button type="button" className="btn-stop" onClick={onStop}>停止</button>
         ) : (
-          <button type="submit" className="btn-send" disabled={!text.trim()}>发送</button>
+          <>
+            {/* 竞速开关放在发送键旁边而不是 textarea 里：textarea 在手机上本来就得省着用，一个 chip 会挤掉一行输入。 */}
+            <button
+              type="button"
+              className={`btn-race-toggle ${raceMode ? 'on' : ''}`}
+              aria-pressed={raceMode}
+              title="竞速：同一句需求并行生成 A / B 两个方案，对比后选一个（消耗双倍 token）"
+              onClick={() => setRaceMode((v) => !v)}
+            >竞速</button>
+            <button type="submit" className="btn-send" disabled={!text.trim()}>{raceMode ? '竞速发送' : '发送'}</button>
+          </>
         )}
       </form>
     </aside>
+  );
+}
+
+/** 回放的竞速结果卡：两条 lane 各一行（字母 / 版本 / 摘要 / 耗时），失败的那条标出来；「对比 A|B」打开中栏的并排预览。 */
+function RaceCard({ lanes, onCompare }: { lanes: RaceLaneResult[]; onCompare?: () => void }) {
+  return (
+    <div className="race-card-body">
+      <div className="race-card-title">竞速结果</div>
+      {(['A', 'B'] as Lane[]).map((lane) => {
+        const r = lanes.find((x) => x.lane === lane);
+        return (
+          <div key={lane} className={`race-card-row ${r?.error ? 'is-error' : ''}`}>
+            <span className="race-letter">{lane}</span>
+            {r?.version != null && <span className="tag">v{r.version}</span>}
+            <span className="race-card-summary">{r ? (r.error || r.summary || '（无摘要）') : '（无结果）'}</span>
+            {r && !r.error && <span className="race-card-time">{(r.durationMs / 1000).toFixed(1)}s</span>}
+          </div>
+        );
+      })}
+      <button type="button" className="btn-ghost small" onClick={onCompare} disabled={!onCompare}>对比 A|B</button>
+    </div>
+  );
+}
+
+/** 进行中的竞速在左栏的紧凑进度条：两列各一个状态点 + 当前工具 + 工具次数。完整进度在中栏的 RacePanel。 */
+function RaceLiveStrip({ live }: { live: LiveTurn }) {
+  const lanes = live.race?.lanes;
+  if (!lanes) return null;
+  return (
+    <div className="race-strip">
+      {(['A', 'B'] as Lane[]).map((lane) => {
+        const L = lanes[lane];
+        return (
+          <span key={lane} className={`race-strip-lane ${L.error ? 'is-error' : L.done ? 'is-done' : ''}`}>
+            <span className={`dot ${L.error ? 'error' : L.done ? 'ok' : 'running'}`} />
+            <b>{lane}</b>
+            {L.error ? '失败' : L.done ? '完成' : L.tool ? `调用 ${L.tool}` : L.toolCount ? `${L.toolCount} 次工具` : '思考中'}
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -194,6 +278,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
 function LiveView({ live, onAdjust }: { live: LiveTurn; onAdjust?: (title: string, items: string[]) => void }) {
   return (
     <div className="live-turn">
+      {live.race && <RaceLiveStrip live={live} />}
       {live.thinking && <ThinkingBlock live={live} />}
       {live.activities.map((a, i) => <ActivityCard key={i} a={a} onAdjust={onAdjust} />)}
       {live.text && (

@@ -1,7 +1,7 @@
 // web/hooks.ts — 工作台的状态中枢。所有 SSE 事件在这里归约成 UI 状态，组件只读。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, runStream } from './api';
-import type { Project, Message, Files, Validation, RunEvent, TurnMode } from './types';
+import type { Project, Message, Files, Validation, RunEvent, TurnMode, Lane, RaceLaneResult } from './types';
 
 export type Activity =
   | { kind: 'plan'; stage: 'brief' | 'architecture'; title: string; items: string[]; at: number }
@@ -10,6 +10,18 @@ export type Activity =
   | { kind: 'validate'; validation: Validation; at: number }
   | { kind: 'retry'; attempt: number; maxAttempts: number; error: string; at: number }
   | { kind: 'error'; message: string; at: number };
+
+/** 一条竞速 lane 的实时状态：只保留"最近一条文本 / 当前工具 / 是否结束"——两列并排时塞不下完整活动卡。 */
+export type LaneLive = {
+  /** 模型回复的实时拼接（text_delta）。 */
+  text: string;
+  /** 最近一次 tool_start 的工具名；tool_end 后清空。 */
+  tool: string | null;
+  /** 工具调用次数（比活动卡更紧凑的"在干活"信号）。 */
+  toolCount: number;
+  done: boolean;
+  error: string | null;
+};
 
 /** 当前这一轮的实时状态（活动卡 + 思考流 + 回复流），完成后折叠成一条 assistant 消息。 */
 export type LiveTurn = {
@@ -25,7 +37,12 @@ export type LiveTurn = {
   guarded?: boolean;
   /** 本轮工作模式（design = 点选元素后说话）；intent 事件先到，tool_start 时复制进工具卡。 */
   mode?: TurnMode;
+  /** 竞速轮次才有：两条 lane 各自的实时状态；race_done 后 result 有值。 */
+  race?: { lanes: Record<Lane, LaneLive>; result: RaceLaneResult[] | null };
 };
+
+const emptyLane = (): LaneLive => ({ text: '', tool: null, toolCount: 0, done: false, error: null });
+const emptyRace = () => ({ lanes: { A: emptyLane(), B: emptyLane() }, result: null });
 
 export function useProject(id: string | null) {
   const [project, setProject] = useState<Project | null>(null);
@@ -99,6 +116,21 @@ export function useProject(id: string | null) {
           return push({ kind: 'retry', attempt: ev.attempt, maxAttempts: ev.maxAttempts, error: ev.error, at: Date.now() });
         case 'error':
           return push({ kind: 'error', message: ev.message, at: Date.now() });
+        case 'race_lane': {
+          // 只动被点名的 lane，另一条原样保留；race 不存在时（理论上 race_lane 先于任何 start 到达）建一份空的。
+          const race = cur.race ?? emptyRace();
+          const L = race.lanes[ev.lane] ?? emptyLane();
+          const e = ev.ev;
+          if (e.type === 'text_delta') return { ...cur, race: { ...race, lanes: { ...race.lanes, [ev.lane]: { ...L, text: L.text + e.delta } } } };
+          if (e.type === 'tool_start') return { ...cur, race: { ...race, lanes: { ...race.lanes, [ev.lane]: { ...L, tool: e.tool, toolCount: L.toolCount + 1 } } } };
+          if (e.type === 'tool_end') return { ...cur, race: { ...race, lanes: { ...race.lanes, [ev.lane]: { ...L, tool: null } } } };
+          if (e.type === 'error') return { ...cur, race: { ...race, lanes: { ...race.lanes, [ev.lane]: { ...L, error: e.message, done: true } } } };
+          if (e.type === 'validate') return { ...cur, race: { ...race, lanes: { ...race.lanes, [ev.lane]: { ...L, tool: null } } } };
+          // 其余（plan/thinking_delta/retry）对两列并排的紧凑视图没有增量信息，不进状态。
+          return cur;
+        }
+        case 'race_done':
+          return { ...cur, done: true, race: { lanes: cur.race?.lanes ?? emptyRace().lanes, result: ev.lanes } };
         case 'version':
           setProject((p) => (p ? { ...p, current_version: ev.version, status: 'idle' } : p));
           void api.getFiles(id!, ev.version).then((f) => { setFiles(f.files); setValidation(f.validation); setViewingVersion(null); }).catch(() => {});
@@ -111,15 +143,17 @@ export function useProject(id: string | null) {
     });
   }, [id]);
 
-  const send = useCallback(async (prompt: string) => {
+  const send = useCallback(async (prompt: string, opts?: { race?: boolean }) => {
     if (!id || !prompt.trim() || abortRef.current) return;
     const ac = new AbortController();
     abortRef.current = ac;
     setProject((p) => (p ? { ...p, status: 'running' } : p));
-    setLive({ startedAt: Date.now(), activities: [], thinking: '', text: '', done: false });
+    const base = { startedAt: Date.now(), activities: [], thinking: '', text: '', done: false };
+    // 竞速轮次：live 一开始就带 race（两列"运行中"立刻出现），而不是等第一个 race_lane 事件才冒出来。
+    setLive(opts?.race ? { ...base, race: emptyRace() } : base);
     setMessages((m) => [...m, { role: 'user', kind: 'text', content: { text: prompt }, created_at: Date.now() }]);
     try {
-      await runStream(id, prompt, handleEvent, ac.signal);
+      await runStream(id, prompt, handleEvent, ac.signal, opts?.race ? 'race' : 'run');
     } catch (e) {
       if ((e as Error).name !== 'AbortError') handleEvent({ type: 'error', message: (e as Error).message });
     } finally {

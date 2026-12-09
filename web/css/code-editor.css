@@ -33,3 +33,10 @@
 
 /* 只读态的提示条：告诉用户为什么现在不能改（看历史版本 / agent 正在写），而不是把按钮灰掉了事 */
 .ce-locked { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: var(--hover); border-bottom: 1px solid var(--line); }
+
+/* 从预览「选中元素 → 定位」跳过来的那一行：只换背景/行号色，不改行号内容——
+   行号宽度一变整列内容会横移一下。动效只在出现时播一次，prefers-reduced-motion 下直接不播。 */
+.code .line.ce-flash { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--accent); animation: ce-flash-in 220ms ease-out; }
+.code .line.ce-flash > .ln { color: var(--accent); font-weight: 700; }
+@keyframes ce-flash-in { from { background-color: color-mix(in srgb, var(--accent) 40%, transparent); } to { background-color: color-mix(in srgb, var(--accent) 16%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .code .line.ce-flash { animation: none; } }

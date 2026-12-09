@@ -302,6 +302,10 @@ a { color: var(--arch); text-decoration: none; }
 .pick-chip-text { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 2; }
 .pick-chip-x { margin-left: auto; flex-shrink: 0; border: 0; background: transparent; color: var(--ink-3); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; }
 .pick-chip-x:hover { color: var(--bad); }
+/* chip 上的源码定位：找到 = 可点的胶囊；找不到 = 灰字说明。两者都不抢「发送」的视觉权重。 */
+.pick-chip-loc { flex-shrink: 0; font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--ink); cursor: pointer; white-space: nowrap; }
+.pick-chip-loc:hover { border-color: var(--accent); color: var(--accent); }
+.pick-chip-noloc { flex-shrink: 0; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 .pick-toggle.active { background: var(--soft-pick-strong); color: var(--pick); }
 .thinking { display: inline-flex; gap: 4px; padding: 8px 12px; }
 .thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: pulse 1.2s ease-in-out infinite; }

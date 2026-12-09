@@ -34,11 +34,16 @@ function esc(s: string) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function CodeView({ projectId, files, validation, initial, editable, onSaved, onSaveError }: {
+export function CodeView({ projectId, files, validation, initial, focusLine, editable, onSaved, onSaveError }: {
   projectId: string;
   files: Files;
   validation: Validation | null;
   initial?: string;
+  /**
+   * 从预览「选中元素 → 定位」跳过来：切到该文件并滚到该行。
+   * 每次跳转要一个新对象（即使行号相同），所以按对象引用触发，不按内容。
+   */
+  focusLine?: { file: string; line: number } | null;
   /** 允许编辑：当前版本（不是在看历史）且 agent 没在跑。 */
   editable?: boolean;
   /** 保存成功后的回调：由父组件重新拉取（版本列表、消息流都要跟上）。 */
@@ -54,6 +59,27 @@ export function CodeView({ projectId, files, validation, initial, editable, onSa
   const [drafts, setDrafts] = useState<Files>({});
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [flash, setFlash] = useState<{ file: string; line: number } | null>(null);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  // 跳行：切文件 → 等这一帧渲染出行元素 → 滚过去 → 高亮 1.6s。
+  // 跳转时强制退出编辑态：行号只在只读的 <pre> 里有 DOM 锚点，textarea 态下没有"第 N 行"这个元素。
+  useEffect(() => {
+    if (!focusLine || !(focusLine.file in files)) return;
+    setActive(focusLine.file);
+    setEditing(false);
+    setFlash(focusLine);
+    const t = setTimeout(() => setFlash(null), 1600);
+    return () => clearTimeout(t);
+  }, [focusLine]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // flash 变了就把目标行滚进视口。单独一个 effect：setActive 触发的重渲染要先落成 DOM。
+  useEffect(() => {
+    if (!flash) return;
+    const el = preRef.current?.querySelector<HTMLElement>(`[data-line="${flash.line}"]`);
+    // block:'center' 在行数很少、容器撑不满时不会滚，这是对的——本来就在视口里
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [flash]);
 
   // 新版本到达 → 草稿作废。依赖是 files 的内容签名而不是对象引用（父组件可能传同一份）。
   const signature = useMemo(() => JSON.stringify(files), [files]);
@@ -152,10 +178,13 @@ export function CodeView({ projectId, files, validation, initial, editable, onSa
       {editable && editing ? (
         <Editor code={code} lines={lines.length} onChange={edit} onKey={onKey} />
       ) : (
-        <pre className="code full" key={active + code.length}>
+        <pre className="code full" key={active + code.length} ref={preRef}>
           <code>
             {lines.map((l, i) => (
-              <div key={i} className="line"><span className="ln">{i + 1}</span><span dangerouslySetInnerHTML={{ __html: esc(l) || ' ' }} /></div>
+              <div key={i} className={`line${flash?.file === active && flash.line === i + 1 ? ' ce-flash' : ''}`} data-line={i + 1}>
+                <span className="ln">{i + 1}</span>
+                <span dangerouslySetInnerHTML={{ __html: esc(l) || ' ' }} />
+              </div>
             ))}
           </code>
         </pre>

@@ -32,6 +32,8 @@ export function VersionList({ versions, project, viewing, onView, onRestore }: P
             <li key={v.n} className={`version ${isBaseline || isViewing ? 'active' : ''} ${v.validation.ok ? '' : 'bad'}`}>
               <button className="version-main" onClick={() => onView(isViewing ? null : v.n)} title="预览此版本">
                 <span className="tag">v{v.n}</span>
+                {/* 竞速 lane 的版本多一个字母标记：时间线里 v2 / v3 / v4 挨着，没有它看不出 v3、v4 是同一次竞速的两个候选。 */}
+                {v.lane && <span className="tag" title="竞速候选（未采用）">竞速 {v.lane}</span>}
                 <span className="summary">{v.summary || '（无摘要）'}</span>
                 <span className="meta">{fmtTime(v.created_at)} · {(v.duration_ms / 1000).toFixed(1)}s{isCurrent ? ' · 当前' : ''}</span>
                 {!v.validation.ok && <span className="badge-bad">{v.validation.errors.length} 问题</span>}

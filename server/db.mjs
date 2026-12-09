@@ -59,6 +59,20 @@ CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id, id);
 
 const now = () => Date.now();
 
+// 为什么要有这个 helper：上面的建表语句只会建新库；已有库要加列只能 ALTER TABLE，而 SQLite 的 ALTER 没有 IF NOT EXISTS。
+// 用 PRAGMA table_info 先看一眼再改，老库启动时就地升级，不用用户手工迁库。
+function addColumnIfMissing(table, colName, colDef) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (cols.some((c) => c.name === colName)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${colName} ${colDef}`);
+}
+
+// 竞速：一条 prompt 并行跑 N 条 lane，每条 lane 各出一个候选版本；用户挑一个，pick 才把它变成当前版本。
+// lane 记在版本行上而不是另开一张 race 表：竞速被打断时已落库的 lane 版本本身就是全部事实，
+// 再开一张表等于给同一件事存两份状态（和 projects.current_version 的关系会漂移）。
+// 可空：普通轮次的版本 lane 为 NULL，前端据此只给竞速版本画角标。
+addColumnIfMissing('versions', 'lane', 'TEXT');
+
 // ---------- projects ----------
 export async function createProject({ name, prompt = '' }) {
   const id = crypto.randomUUID();
@@ -72,7 +86,7 @@ export async function createProject({ name, prompt = '' }) {
 export async function getProject(idOrSlug) {
   const row = db.prepare('SELECT * FROM projects WHERE id = ? OR slug = ?').get(idOrSlug, idOrSlug);
   if (!row) return null;
-  const versions = db.prepare('SELECT n, summary, model, duration_ms, validation, created_at FROM versions WHERE project_id = ? ORDER BY n').all(row.id);
+  const versions = db.prepare('SELECT n, summary, model, duration_ms, validation, created_at, lane FROM versions WHERE project_id = ? ORDER BY n').all(row.id);
   return { ...row, current_version: Number(row.current_version), versions: versions.map(rowToVersionMeta) };
 }
 
@@ -123,8 +137,29 @@ export async function setCurrentVersion(projectId, n) {
   db.prepare('UPDATE projects SET current_version = ?, updated_at = ? WHERE id = ?').run(n, now(), projectId);
 }
 
+// 竞速 lane 的版本：和 addVersion 一样占下一个 n，但**不**碰 current_version / status——
+// 两条 lane 都落完之前谁都不是"当前"，由用户 pick 那一下决定。addVersion 顺手推进 current_version
+// 的副作用对 lane 是错的（B 落库会覆盖 A 的"当前"地位），所以不在这里复用它。
+export async function addLaneVersion({ projectId, lane, summary, files, validation, model, durationMs }) {
+  const n = Number(db.prepare('SELECT COALESCE(MAX(n),0) AS m FROM versions WHERE project_id = ?').get(projectId).m) + 1;
+  db.prepare(
+    'INSERT INTO versions (project_id, n, summary, files, validation, model, duration_ms, created_at, lane) VALUES (?,?,?,?,?,?,?,?,?)',
+  ).run(projectId, n, summary || '', JSON.stringify(files), JSON.stringify(validation || {}), model || '', durationMs || 0, now(), lane || null);
+  return getVersion(projectId, n);
+}
+
+// pick 的唯一入口："采用 A" = 把某条 lane 的版本设为当前版本。只是 setCurrentVersion 的语义化别名，
+// 单独存在是为了让路由层不必知道"pick 就是一个 UPDATE"——将来 pick 要附带清理 loser lane 时只改这里。
+export async function pickLaneVersion(projectId, n) {
+  const before = await getVersion(projectId, n);
+  if (!before) return null;
+  if (before.lane == null) return { error: 'version is not a race lane' };
+  await setCurrentVersion(projectId, n);
+  return getVersion(projectId, n);
+}
+
 export async function listVersions(projectId) {
-  return db.prepare('SELECT n, summary, model, duration_ms, validation, created_at FROM versions WHERE project_id = ? ORDER BY n').all(projectId).map(rowToVersionMeta);
+  return db.prepare('SELECT n, summary, model, duration_ms, validation, created_at, lane FROM versions WHERE project_id = ? ORDER BY n').all(projectId).map(rowToVersionMeta);
 }
 
 function rowToVersion(row) {
@@ -137,6 +172,7 @@ function rowToVersion(row) {
     duration_ms: Number(row.duration_ms),
     validation: JSON.parse(row.validation || '{}'),
     created_at: Number(row.created_at),
+    lane: row.lane ?? null,
     files: row.files ? JSON.parse(row.files) : undefined,
   };
 }

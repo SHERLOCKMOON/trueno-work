@@ -26,6 +26,9 @@ type Props = {
   /** 用户在预览里点中了一个元素 */
   onPicked: (el: PickedElement) => void;
   onError?: (msg: string) => void;
+  /** 竞速对比列：显式指定版本号并隐藏工具条（宽度 / 选取 / 新标签）。父组件手里没有 lane 的 files，
+   *  所以不能用 hasIndex 门——直接按 n 去 /preview 取。标题由调用方给（"A" / "B"）。 */
+  compact?: { versionN: number; title: string };
 };
 
 type KvMsg = { type: 'atoms:kv'; key: string | null; value: string | null; remove?: boolean; clear?: boolean };
@@ -33,17 +36,17 @@ type KvMsg = { type: 'atoms:kv'; key: string | null; value: string | null; remov
 /** iframe 回传的元素描述：路径给 agent 定位源码，文本/attrs 给它确认找对了 */
 export type PickedElement = { type: 'atoms:pick'; path: string; tag: string; text: string; attrs: string };
 
-export function PreviewPane({ projectId, files, version, currentVersion, picking, onStartPick, onCancelPick, onPicked, onError }: Props) {
+export function PreviewPane({ projectId, files, version, currentVersion, picking, onStartPick, onCancelPick, onPicked, onError, compact }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [doc, setDoc] = useState<string>('');
   const [ready, setReady] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const n = version ?? currentVersion;
+  const n = compact ? compact.versionN : version ?? currentVersion;
 
   // HTML 从 server 取（而不是本地拼）：bootstrap 注入逻辑只在 server 一处。
   // 只依赖版本号 n：files 引用变了（流结束后的 load() 会再 set 一次相同内容）不代表内容变了，
   // 否则会 setReady(false) 后 iframe 不 remount（key 相同）、onLoad 不再触发，淡入态卡住。
-  const hasIndex = !!files['index.html'];
+  const hasIndex = !!compact || !!files['index.html'];
   useEffect(() => {
     let cancelled = false;
     setReady(false);
@@ -101,6 +104,33 @@ export function PreviewPane({ projectId, files, version, currentVersion, picking
 
   // 设备宽度：产物是响应式的，手机宽度下排不排得开只有切过去才知道。不改 iframe 内容，只改容器宽度。
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+
+  if (compact) {
+    return (
+      <section className={`panel preview preview-compact device-${device}`}>
+        <header className="preview-head">
+          <span className="preview-title">{compact.title}</span>
+        </header>
+        <div className="preview-frame">
+          {!doc ? (
+            <div className="empty-preview"><p>还没有可预览的版本</p></div>
+          ) : (
+            <div className="preview-device">
+              <iframe
+                ref={iframeRef}
+                key={`${n}-${reloadNonce}-${doc.length}`}
+                title={`app-preview-${compact.title}`}
+                className={ready ? 'loaded' : ''}
+                sandbox="allow-scripts"
+                srcDoc={doc}
+                onLoad={onLoad}
+              />
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className={`panel preview device-${device}`}>

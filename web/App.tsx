@@ -1,6 +1,6 @@
 // web/App.tsx — 顶层：hash 路由（零依赖）+ 三栏工作台 + 错误边界。
 // 路由只有两级：#/ → 项目列表；#/p/<id> → 工作台。
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from './api';
 import { BRAND } from './brand';
 import { useProject } from './hooks';
@@ -12,15 +12,27 @@ import { AssetsView, listAssets } from './components/AssetsView';
 import { VersionList } from './components/VersionList';
 import { PublishDialog } from './components/PublishDialog';
 import { ThemeSwitch } from './components/ThemeSwitch';
+import { RacePanel } from './components/RacePanel';
 import type { PickedElement } from './components/PreviewPane';
-import type { Version } from './types';
+import { locateElement } from './locate';
+import type { Lane, Message, RaceLaneResult, Version } from './types';
 
-/** 中栏视图。默认预览；用户切过之后记在 sessionStorage，刷新/换项目不丢（同一会话里"我在看代码"这件事应该保持）。 */
-type StageView = 'preview' | 'code' | 'assets';
+/** 中栏视图。默认预览；用户切过之后记在 sessionStorage，刷新/换项目不丢（同一会话里"我在看代码"这件事应该保持）。
+ *  race（竞速对比）只对有过竞速的项目有意义：没有竞速却恢复成 race 会是一个空面板，所以 loadView 把它降级回 preview。 */
+type StageView = 'preview' | 'code' | 'assets' | 'race';
 const VIEW_KEY = 'atoms:stage-view';
 function loadView(): StageView {
   const v = sessionStorage.getItem(VIEW_KEY);
   return v === 'code' || v === 'assets' ? v : 'preview';
+}
+
+/** 最近一次竞速的结果（回放用）：取最后一条 kind:'race' 消息。没有竞速 → null，竞速 tab 不出现。 */
+function lastRace(messages: Message[]): { lanes: RaceLaneResult[] } | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'assistant' && m.kind === 'race') return { lanes: m.content.lanes };
+  }
+  return null;
 }
 
 function parseHash(): { view: 'home' } | { view: 'project'; id: string } {
@@ -54,13 +66,19 @@ function Workbench({ id }: { id: string }) {
   // 两者分开：点中后退出点选态，但 chip 留在输入框上直到发送/移除。
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<PickedElement | null>(null);
+  // 「跳到源码行」的请求。每次点都生成新对象：CodeView 按引用触发，同一个元素点两次也要再滚一次。
+  const [jumpTo, setJumpTo] = useState<{ file: string; line: number } | null>(null);
+  // 定位是纯函数、只依赖「点中的元素 + 当前版本的文件」。放在这里算而不是 ChatPanel 里：
+  // ChatPanel 只负责展示；规则只活在 web/locate.ts 一处。
+  const pickedLocation = useMemo(() => (picked ? locateElement(files, picked) : null), [picked, files]);
   const currentVersion = project?.current_version ?? 0;
   const [view, setView] = useState<StageView>(loadView);
   const setStageView = (v: StageView) => { setView(v); sessionStorage.setItem(VIEW_KEY, v); };
   // 出了新版本而用户不在预览 → 自动回预览：生成完最想看的是结果，不是代码。只在"有版本之后"触发，
   // 首次加载（0→已有版本号）不算——那时候应该恢复用户上次看的视图。
-  // 例外：手动保存代码（v 是用户自己在代码页存的）不触发——人正停在代码页干活，被弹去预览是打断，
-  // 而且手动存版本往往要连着改几处。规则归属在"存版本的那条路径"上，而不是这个全局 effect 猜。
+  // 例外：版本号是用户主动操作产生的（手动保存代码 / 采用竞速 lane）不触发——人正停在代码页干活或在竞速面板上对比，
+  // 被弹去预览是打断。采用竞速尤其要留在面板上：用户可能还想看看没选的那个，或者反悔改选。
+  // 规则归属在"存版本的那条路径"上，而不是这个全局 effect 猜。
   const hadVersion = useRef(currentVersion > 0);
   const manualVersion = useRef<number | null>(null);
   useEffect(() => {
@@ -70,6 +88,19 @@ function Workbench({ id }: { id: string }) {
     if (fresh && view !== 'preview') setStageView('preview');
   }, [currentVersion]);
   const assetCount = listAssets(files).length;
+  // 竞速 tab 的数据源：进行中的竞速看 live.race（result 在 race_done 前为 null）；刷新后 / 普通轮次看最后一条 kind:'race' 消息。
+  const liveRace = !!live?.race;
+  const raceResult = liveRace ? live.race!.result : lastRace(messages)?.lanes ?? null;
+  const hasRace = liveRace || !!raceResult;
+  const raceRunning = liveRace && !live?.done;
+
+  // 竞速开始 → 自动切到竞速 tab：两条 lane 的进度是这一轮的主产物，用户此刻最想看的是并排的两个预览。
+  // 只在"刚进入竞速"那一帧触发（raceRunning 由 false 变 true），不在 deps 里放 live 整个对象以免每个 delta 都重跑。
+  const wasRacing = useRef(false);
+  useEffect(() => {
+    if (raceRunning && !wasRacing.current) setStageView('race');
+    wasRacing.current = raceRunning;
+  }, [raceRunning]);
 
   // 版本列表随 current_version 变化重拉（新一轮生成 / 恢复版本后都会变）
   useEffect(() => {
@@ -104,6 +135,19 @@ function Workbench({ id }: { id: string }) {
     } catch (e) { showToast((e as Error).message); }
   };
 
+  // 采用某条竞速 lane：服务端把它设为 current_version 并 seed 回主工作区；这里和 restore 走同一条 reload 路径，
+  // 让预览 / 版本列表 / 代码页全部基于新 current_version 重拉（三处各自己刷新 = 三份状态要同步）。
+  // 先记 manualVersion 再 reload：reload 会让 current_version 变化，全局 effect 看到"出了新版本"会把视图弹回预览——
+  // 而用户此刻正停在 A|B 对比面板上，采用之后还要能继续看另一个 / 改选（浏览器 e2e 抓到的真问题）。
+  const pickLane = async (lane: Lane, n: number) => {
+    try {
+      await api.pickRace(id, n);
+      manualVersion.current = n;
+      await reload();
+      showToast(`已采用 ${lane}（版本 ${n}），后续生成将以它为基线`);
+    } catch (e) { showToast((e as Error).message); }
+  };
+
   return (
     <div className="workbench">
       <nav className="topbar">
@@ -127,6 +171,9 @@ function Workbench({ id }: { id: string }) {
           onRename={async (name) => { try { await api.renameProject(id, name); await reload(); } catch (e) { showToast((e as Error).message); } }}
           picked={picked}
           onClearPick={() => setPicked(null)}
+          pickedLocation={pickedLocation}
+          onJumpToSource={pickedLocation?.kind === 'found' ? () => { setJumpTo({ file: pickedLocation.file, line: pickedLocation.line }); setStageView('code'); } : undefined}
+          onCompare={() => setStageView('race')}
         />
         {/* 中栏：视图切换条 + 当前视图。预览/代码/素材三者都是"看产物"，共用一个头部，切视图不换列。
             选取态只在预览下有意义，所以在头部而非 PreviewPane 内——但按钮归属预览，非预览视图时禁用。 */}
@@ -145,6 +192,18 @@ function Workbench({ id }: { id: string }) {
                 {v === 'assets' && assetCount > 0 && <span className="count">{assetCount}</span>}
               </button>
             ))}
+            {/* 竞速 tab 只在有竞速（进行中或最近一次结果）时出现：没有竞速的项目多一个永远空着的 tab 只是噪音。 */}
+            {hasRace && (
+              <button
+                role="tab"
+                aria-selected={view === 'race'}
+                className={`stage-tab ${view === 'race' ? 'active' : ''}`}
+                onClick={() => setStageView('race')}
+              >
+                竞速 A|B
+                {raceRunning && <span className="count">进行中</span>}
+              </button>
+            )}
             <span className="stage-spacer" />
             {view === 'code' && currentVersion > 0 && (
               <span className="stage-note">
@@ -174,11 +233,22 @@ function Workbench({ id }: { id: string }) {
                 files={files}
                 validation={validation}
                 editable={currentVersion > 0 && !viewingVersion && !running}
+                focusLine={jumpTo}
                 onSaved={async (n) => { manualVersion.current = n; await reload(); showToast(`已保存为 v${n}`); }}
                 onSaveError={(m) => showToast(m)}
               />
             )}
             {view === 'assets' && <AssetsView files={files} />}
+            {view === 'race' && hasRace && (
+              <RacePanel
+                projectId={id}
+                lanes={liveRace ? live.race!.lanes : null}
+                result={raceResult}
+                running={raceRunning}
+                currentVersion={currentVersion}
+                onPick={pickLane}
+              />
+            )}
           </div>
         </section>
         <aside className="panel side">
