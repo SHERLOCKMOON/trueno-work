@@ -1,0 +1,124 @@
+# Atoms Demo — 智能体驱动的网页应用生成器
+
+> 笔试作品。用一句话描述需求，智能体（pi coding agent 内核 + DeepSeek）在工作区里写出
+> `index.html / styles.css / app.js`，右侧实时预览、可回溯版本、一键发布公开链接。
+> 生成的小应用有真实的持久化（localStorage 桥接到服务端 SQLite），刷新 / 换设备不丢数据。
+
+- 公开 Demo：（部署后填 `http://<server-ip>:8787`）
+- 仓库：`trueno_work/`（本目录）
+
+---
+
+## 1. 五分钟跑起来
+
+```bash
+cd trueno_work
+npm ci
+cp .env.example .env          # 填 DEEPSEEK_API_KEY（或本地网关的 DSH_NEWAPI_KEY）
+npm run build                 # 构建前端到 web/dist
+npm start                     # http://localhost:8787
+```
+
+要求 Node ≥ 22.13（用了内置 `node:sqlite`，无原生编译）。开发时 `npm run dev`（后端 watch）+ `npm run dev:web`（Vite :5173，代理 /api）。
+
+第一次打开首页会看到一个内置的「习惯打卡」示例项目（`server/seed.mjs`），点进去就能体验预览 / 版本 / 发布，
+不用先等一次生成。
+
+**验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
+
+```bash
+npm start &                  # 另开终端，服务在 8787
+npm run e2e                  # 26 项检查：首页→生成→预览→KV 桥→发布→回放→清理
+```
+
+## 2. 它能做什么（已验证的能力）
+
+| 能力 | 说明 | 怎么验证的 |
+|---|---|---|
+| 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–20s | e2e「version appears after run」 |
+| 过程可见 | 左侧对话流实时显示 agent 的思考文本、每个工具调用（文件名 / 行数 / 校验结果）、耗时 | e2e「auto first run kicks off」+ 回放 |
+| 实时预览 | 生成完右侧 iframe 立即可用；文件 tab 可看源码 | e2e「preview iframe loads」 |
+| 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
+| 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复本身产生新版本，历史不丢） | API |
+| 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
+| 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
+| 安全边界 | agent 没有 bash（工具白名单硬限制）；生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | 代码 + e2e「source verified」 |
+| 无登录 | 单机单用户模型，注册即用，零账号 | — |
+
+## 3. 架构
+
+```
+浏览器 (React 19 SPA, hash 路由)
+  │  /api/*  JSON + SSE(run)
+  ▼
+Express 5 (单进程)  ── 静态托管 web/dist
+  ├─ routes.mjs     项目 / 版本 / run(SSE) / KV / 预览 HTML / 发布
+  ├─ kernel.mjs     pi coding agent 封装：工具白名单、自定义工具、系统提示、事件→SSE
+  ├─ validate.mjs   产物校验（HTML 结构、脚本语法、体积上限）
+  ├─ publish.mjs    预览/公开页 HTML 渲染（服务端内联 css/js + KV 引导脚本）
+  ├─ db.mjs         node:sqlite：projects / versions / messages / kv
+  └─ seed.mjs       首次启动放一个示例项目
+        │
+        ▼  pi session（cwd = data/work/<projectId>）
+   DeepSeek API（或任意 OpenAI-compatible 网关）
+```
+
+**一个生成回合的流水线**（`routes.mjs` → `kernel.mjs`）：
+
+1. `POST /projects/:id/run` 建 SSE；把当前版本快照恢复到工作区；历史对话注入 pi session。
+2. pi 按 `report_plan(brief)` → `report_plan(architecture)` → `write/edit` → `validate_app` → `finish_turn(summary)`
+   的顺序工作；`validate_app` 失败时系统提示要求修正，最多 2 轮。
+3. 工作区文件进 `versions` 表（不可变），`projects.current_version` 指针前移。
+4. 前端收到 `version` 事件后拉预览 HTML（`GET /projects/:id/preview?n=`），iframe `srcdoc` 渲染。
+
+**KV 桥**（`publish.mjs` 的 `renderBootstrap` + `web/components/PreviewPane.tsx`）：
+
+- 渲染时 `var mem = __KV__ || {}` 内联，iframe 里的 `localStorage` shim 优先读 `mem`，再回退真实 localStorage。
+- 写操作 `postMessage({type:'atoms:kv', key, value})` → 父页校验 `event.source === iframe.contentWindow` → `PUT /projects/:id/kv/:key`。
+- 公开页（`MODE === 'public'`）不发消息，只用访客浏览器自己的 localStorage。
+
+## 4. 关键取舍
+
+- **内核用真 pi，不用自己写 agent loop。** `@mariozechner/pi-coding-agent` 是 npm 依赖（0.73.1），
+  我们只做封装：`createAgentSession` + `allowedToolNames` 白名单 + 4 个自定义工具。理由：工具调用、重试、
+  流式事件这些最容易出错的底层逻辑交给经过大量使用的内核，demo 的工程量集中在产品层。
+- **产物是静态三件套，不是 React 工程。** 一个 6–8h 的 demo，生成物的可预览性 > 工程完备性。静态文件
+  可以直接 `srcdoc` 渲染、服务端内联、发布页零依赖。代价：没有构建期类型检查，复杂应用体积上限约 400 行/文件。
+- **单进程 + SQLite，不引入 Redis/消息队列。** 一个 `running` Set 做并发互斥（同项目 409），SSE 用
+  Express 原生 `res.write`。够用、可部署在一台轻量服务器上。
+- **不登录、不做多用户。** 需求明确 "no signup"；代价是任何人都能删任何项目——demo 范围内接受，
+  真要上线加一层 session cookie + `projects.owner` 即可，API 形状不变。
+- **不给 agent bash。** bash 是最大安全缺口，而且生成静态页不需要它。`validate_app` 作为自定义工具替代
+  "跑一下看看"的反馈回路。
+- **恢复版本 = 新版本。** 版本不可变，`restore` 把旧文件写成新版本，历史完整可回溯。
+
+## 5. 目录
+
+```
+server/        后端（见架构图）
+web/           React SPA（App / hooks / api / components×7）
+scripts/
+  check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
+  e2e-browser.mjs    无头 Chrome CDP 验收（26 项），自动清理测试项目
+Dockerfile / docker-compose.yml   阿里云部署用
+.env.example
+```
+
+## 6. 当前进度与已知缺口
+
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 26/26。
+**扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
+
+**缺口（按优先级）**：
+
+1. 可视化编辑器：在预览里点选元素 → 定位到源码 → 对话修改。这是 Atoms 体验的核心一环，当前只有对话。
+2. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
+3. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
+4. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
+
+## 7. 可扩展点（怎么继续）
+
+- **换模型**：`ATOMS_MODEL` + 网关 URL 即可，不需要改代码；`kernel.mjs` 的 `resolveProvider()` 是唯一入口。
+- **加工具**：`kernel.mjs` 的 `customTools` 数组 + `allowedToolNames` 白名单加一项，系统提示里加一句说明。
+- **加产物类型**：`validate.mjs` 当前只认 `index.html` 入口；要支持多页，在 `publish.mjs` 的路由里加 `<a>` 重写。
+- **多用户**：`projects.owner` + 中间件；所有 API 已经是 `/projects/:id/...` 形状，不用动路由。

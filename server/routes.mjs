@@ -1,0 +1,293 @@
+// server/routes.mjs — REST + SSE。外部只认识 db.mjs 和 kernel.mjs 暴露的接口。
+import { Router } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as db from './db.mjs';
+import { runTurn, readWorkspace, seedWorkspace, sanitizeId } from './kernel.mjs';
+import { validateApp } from './validate.mjs';
+import { renderPublicPage } from './publish.mjs';
+import { TEMPLATES } from './seed.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const WORK_DIR = process.env.ATOMS_WORK_DIR || path.join(__dirname, '..', 'data', 'work');
+const BOOTSTRAP = renderBootstrap();
+
+export const router = Router();
+
+// 每个项目同一时刻只跑一个生成任务；多余的 409。
+const running = new Set();
+
+router.get('/health', (_req, res) => res.json({ ok: true, provider: providerLabel() }));
+
+router.get('/templates', (_req, res) => res.json({ templates: TEMPLATES }));
+
+function providerLabel() {
+  if (process.env.DEEPSEEK_API_KEY) return 'deepseek';
+  return 'gateway';
+}
+
+// ---------- projects ----------
+router.get('/projects', async (_req, res) => res.json({ projects: await db.listProjects() }));
+
+router.post('/projects', async (req, res) => {
+  const { name, prompt } = req.body || {};
+  if (!name || typeof name !== 'string' || name.length > 80) return res.status(400).json({ error: 'name required (<=80 chars)' });
+  const p = await db.createProject({ name, prompt: String(prompt || '').slice(0, 4000) });
+  res.status(201).json({ project: p });
+});
+
+router.get('/projects/:id', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const messages = await db.listMessages(p.id);
+  res.json({ project: p, messages });
+});
+
+router.delete('/projects/:id', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  await db.deleteProject(p.id);
+  res.json({ ok: true });
+});
+
+router.patch('/projects/:id', async (req, res) => {
+  const { name } = req.body || {};
+  if (!name || typeof name !== 'string' || name.length > 80) return res.status(400).json({ error: 'name required' });
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  await db.setProjectName(p.id, name.trim());
+  res.json({ project: await db.getProject(p.id) });
+});
+
+// ---------- versions ----------
+router.get('/projects/:id/versions', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  res.json({ versions: await db.listVersions(p.id) });
+});
+
+router.get('/projects/:id/versions/:n', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const v = await db.getVersion(p.id, Number(req.params.n));
+  if (!v) return res.status(404).json({ error: 'version not found' });
+  res.json({ version: v });
+});
+
+router.post('/projects/:id/versions/:n/restore', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const v = await db.getVersion(p.id, Number(req.params.n));
+  if (!v) return res.status(404).json({ error: 'version not found' });
+  if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
+  seedWorkspace(workDir(p.id), v.files);
+  await db.setCurrentVersion(p.id, v.n);
+  res.json({ project: await db.getProject(p.id) });
+});
+
+// ---------- run (SSE) ----------
+router.post('/projects/:id/run', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  if (running.has(p.id)) return res.status(409).json({ error: 'project is already running' });
+  const prompt = String((req.body || {}).prompt || '').trim();
+  if (!prompt) return res.status(400).json({ error: 'prompt required' });
+
+  running.add(p.id);
+  await db.setProjectStatus(p.id, 'running');
+  await db.addMessage({ projectId: p.id, role: 'user', kind: 'text', content: { text: prompt } });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+  const send = (obj) => { res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+  send({ type: 'start', projectId: p.id });
+
+  // 持久化每个事件（活动卡回放用），但 text_delta 太碎，只发不落库。
+  // emit 被 pi 的 subscribe 回调同步调用，不能 await：落库失败只能 catch（否则 unhandled rejection 会炸进程）。
+  const emit = (ev) => {
+    send(ev);
+    if (ev.type === 'text_delta' || ev.type === 'tool_start') return;
+    if (ev.type === 'done') return;
+    db.addMessage({ projectId: p.id, role: 'event', kind: ev.type, content: ev }).catch((e) => console.error('[atoms] persist event failed', e.message));
+  };
+
+  const cwd = workDir(p.id);
+  if (p.current_version > 0) {
+    const cur = await db.getVersion(p.id, p.current_version);
+    if (cur) seedWorkspace(cwd, cur.files);
+  }
+  const history = (await db.listMessages(p.id))
+    .filter((m) => m.role === 'user' || (m.role === 'assistant' && m.kind === 'text'))
+    .map((m) => ({ role: m.role, content: m.content?.text || '' }))
+    .filter((m) => m.content);
+
+  try {
+    const result = await runTurn({
+      projectId: p.id,
+      cwd,
+      stateDir: stateDir(p.id),
+      prompt,
+      emit,
+      history,
+    });
+    if (result.files && Object.keys(result.files).length) {
+      const v = await db.addVersion({
+        projectId: p.id,
+        summary: result.summary || prompt.slice(0, 60),
+        files: result.files,
+        validation: result.validation,
+        model: result.model,
+        durationMs: result.durationMs,
+      });
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'version', content: { version: v.n, summary: v.summary, validation: v.validation } });
+      send({ type: 'version', version: v.n, summary: v.summary, validation: v.validation, durationMs: v.duration_ms, model: v.model });
+    } else {
+      send({ type: 'no_version', error: result.error || 'no files were produced' });
+    }
+    if (result.error) send({ type: 'error', message: result.error });
+    send({ type: 'done', durationMs: result.durationMs });
+  } catch (e) {
+    send({ type: 'error', message: e?.message || String(e) });
+    send({ type: 'done' });
+  } finally {
+    // SSE 必须显式 end：Express 不会替 stream 响应收尾，漏掉会让客户端一直挂到超时。
+    res.end();
+    running.delete(p.id);
+    await db.setProjectStatus(p.id, 'idle');
+  }
+});
+
+// ---------- KV（生成应用的业务数据桥）----------
+router.get('/projects/:id/kv', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  res.json({ kv: await db.kvAll(p.id) });
+});
+
+router.put('/projects/:id/kv/:key', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const v = typeof req.body?.value === 'string' ? req.body.value : null;
+  if (v === null) return res.status(400).json({ error: 'value (string) required' });
+  try {
+    await db.kvSet(p.id, req.params.key, v);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+router.delete('/projects/:id/kv/:key', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  await db.kvDelete(p.id, req.params.key);
+  res.json({ ok: true });
+});
+
+// ---------- preview & publish ----------
+// 生成应用的 HTML：注入 bootstrap（localStorage → postMessage → KV），在 sandboxed iframe 中运行。
+router.get('/projects/:id/preview', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const n = Number(req.query.n) || p.current_version;
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).json({ error: 'no version' });
+  // KV 直接内联进 HTML：app 的初始化脚本是同步读 localStorage 的，postMessage hydrate 永远晚一拍，
+  // 会看到空数据。服务端渲染时就把数据放进去，iframe 一启动就是正确状态，没有竞态。
+  res.type('html').send(renderApp(v.files, { projectId: p.id, mode: 'preview', kv: await db.kvAll(p.id) }));
+});
+
+router.get('/projects/:id/files', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const n = Number(req.query.n) || p.current_version;
+  // 还没有版本（刚建的项目）是正常状态，不是错误：给空文件集，前端照常渲染空预览。
+  if (n === 0) return res.json({ files: {}, validation: null });
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).json({ error: 'no version' });
+  res.json({ files: v.files, validation: v.validation });
+});
+
+router.post('/projects/:id/publish', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const n = Number(req.body?.n) || p.current_version;
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).json({ error: 'no version to publish' });
+  const check = validateApp(v.files);
+  if (!check.ok) return res.status(422).json({ error: 'version has validation errors', validation: check });
+  res.json({ url: `/view/${p.slug}?n=${v.n}`, slug: p.slug, n: v.n });
+});
+
+// 公开页：无需登录。按 slug + 版本号取文件，直接服务端渲染。
+// 挂在 / 根下（不是 /api），链接更短：/view/<slug>
+export const publicRouter = Router();
+publicRouter.get('/view/:slug', async (req, res) => {
+  const p = await db.getProject(req.params.slug);
+  if (!p) return res.status(404).send(renderPublicPage('Not found', 'This app does not exist.'));
+  const n = Number(req.query.n) || p.current_version;
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).send(renderPublicPage('Not found', 'This app has no published version.'));
+  res.type('html').send(renderApp(v.files, { projectId: p.id, mode: 'public' }));
+});
+
+export function workDir(projectId) {
+  return path.join(WORK_DIR, sanitizeId(projectId));
+}
+
+/** pi 的 auth/models 状态目录，与 workspace 分离。 */
+export function stateDir(projectId) {
+  return path.join(path.dirname(WORK_DIR), 'pi', sanitizeId(projectId));
+}
+
+// ---------- HTML rendering ----------
+function renderApp(files, { projectId, mode, kv }) {
+  let html = files['index.html'] || '';
+  // 把 styles.css / app.js 内联进去：公开页和预览都只有一个 HTML 文档，iframe srcdoc 直接用。
+  if (files['styles.css']) {
+    html = html.replace('</head>', `<style>\n${files['styles.css']}\n</style>\n</head>`) || html;
+    if (!/<\/head>/i.test(files['index.html'] || '')) html = `<style>${files['styles.css']}</style>` + html;
+  }
+  if (files['app.js']) {
+    html = html.replace('</body>', `<script>\n${files['app.js']}\n</script>\n</body>`) || html;
+    if (!/<\/body>/i.test(files['index.html'] || '')) html += `<script>${files['app.js']}</script>`;
+  }
+  // 去掉生成的 app 自己引用外链 css/js（已内联），避免 404
+  html = html
+    .replace(/<link[^>]+href=["'](?:\.\/)?styles\.css["'][^>]*>/gi, '')
+    .replace(/<script[^>]+src=["'](?:\.\/)?app\.js["'][^>]*><\/script>/gi, '');
+  // bootstrap 注入到 <head> 最前面：必须在 app 代码之前拿到 localStorage 垫片。
+  // KV 以 JSON 内联：是用户数据，要防 </script> 逃逸——序列化后把 < 转义，JSON.parse 侧不受影响。
+  const kvJson = JSON.stringify(kv || {}).replace(/</g, '\\u003c');
+  const bootstrap = `<script>${BOOTSTRAP.replace(/__MODE__/g, mode).replace(/__KV__/g, kvJson)}</script>`;
+  if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${bootstrap}`);
+  else html = bootstrap + html;
+  return html;
+}
+
+/** localStorage 垫片。
+ *  preview 模式（工作台 iframe，opaque origin 没有自己的 localStorage）：内存镜像 + postMessage 落到服务端 KV。
+ *  KV 在渲染时内联（__KV__），app 启动就是正确状态——postMessage hydrate 永远晚于同步初始化脚本，会有竞态。
+ *  public 模式（/view 顶层页）：不碰 localStorage——访客用的是浏览器自己的存储，各访客互不干扰，
+ *  也绝不写回作者的 KV（否则任何人打开链接都能篡改作者数据）。 */
+function renderBootstrap() {
+  return `(function(){
+  var MODE = '__MODE__';
+  if (MODE === 'public') return;
+  var mem = __KV__ || {};
+  var pending = [];
+  function flush(){ while(pending.length){ var m = pending.shift(); try{ parent.postMessage(m, '*'); }catch(e){} } }
+  var LS = {
+    getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null; },
+    setItem: function(k, v){ k = String(k); v = String(v); mem[k] = v; pending.push({ type:'atoms:kv', key:k, value:v }); flush(); },
+    removeItem: function(k){ k = String(k); delete mem[k]; pending.push({ type:'atoms:kv', key:k, value:null, remove:true }); flush(); },
+    clear: function(){ mem = {}; pending.push({ type:'atoms:kv', key:null, value:null, clear:true }); flush(); },
+    key: function(i){ return Object.keys(mem)[i] || null; },
+    get length(){ return Object.keys(mem).length; }
+  };
+  try { Object.defineProperty(window, 'localStorage', { value: LS, configurable: true }); } catch(e) { window.localStorage = LS; }
+})();`;
+}

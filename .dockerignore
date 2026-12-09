@@ -1,0 +1,10 @@
+# 构建期要装依赖（需要 package.json / package-lock.json），运行期要 build 产物（web/dist），
+# 所以这两项不忽略——依赖的体积问题交给多阶段构建处理，见 Dockerfile。
+data/
+*.db
+*.db-*
+.env
+.env.*
+!/.env.example
+.piw/
+*.log

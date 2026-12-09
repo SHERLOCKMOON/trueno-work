@@ -1,0 +1,312 @@
+// server/kernel.mjs — 唯一知道 pi 的地方。
+//
+// 职责：把「一个项目的一次 prompt」变成「一串可持久化的结构化事件 + 一组文件」。
+// 外部（routes.mjs）只认识 runTurn() 和它 emit 的事件，不认识 pi。
+//
+// 为什么用 pi 而不是自写 plan→build 流水线：pi 是真 agent 循环（工具调用、自动重试、上下文压缩），
+// 前端活动卡展示的是真实事件流，不是装饰进度。代价是这一层要翻译 pi 的事件模型。
+import { createAgentSession, DefaultResourceLoader, AuthStorage, ModelRegistry, SessionManager, SettingsManager, defineTool } from '@mariozechner/pi-coding-agent';
+import { getModel } from '@mariozechner/pi-ai';
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { validateApp } from './validate.mjs';
+
+const SYSTEM_PROMPT = `You are the engineering team of Atoms, an AI-native app builder.
+A product manager, an architect and a front-end engineer work through you in sequence.
+
+## What you build
+Small, self-contained web apps. Output is a set of static files:
+- index.html (required, entry)
+- styles.css (optional)
+- app.js (optional)
+Inline <script>/<style> in index.html are fine. No build step, no npm, no external CDN imports
+(unless the user asks) — everything must run by opening index.html in a browser.
+
+## How you work (use the tools, in this order — every step is mandatory)
+1. report_plan(stage="brief")     — PM: 3–6 bullet summary of what the app does and the key screens.
+2. report_plan(stage="architecture") — Architect: file list with one-line purpose each, and the data keys you will persist.
+3. write files                    — Engineer: write index.html, styles.css, app.js into the current directory.
+4. validate_app                   — QA: run this after writing. If it returns errors, fix them and run it again (max 2 fix rounds).
+5. finish_turn(summary="...")     — Exactly once, as the very last call. One sentence for the user: what changed.
+Do not stop after writing files. A turn is only complete after validate_app passed and finish_turn was called.
+Available tools: read, write, edit, report_plan, validate_app, finish_turn. Nothing else.
+
+## Rules for the generated app
+- UI language: same as the user's request (Chinese request → Chinese UI).
+- Persist app data with window.localStorage as usual (getItem/setItem). The host transparently syncs it
+  to the server; you do not need to know about the host.
+- Keep it visually polished: sane spacing, a clear focal point, hover states, empty states.
+- Keep each file under ~400 lines. Prefer clarity over features.
+- Follow-up edits: change only what was asked. Read the file before editing it.
+- Never call bash. You do not have it.`;
+
+export function resolveProvider() {
+  if (process.env.DEEPSEEK_API_KEY) {
+    return {
+      kind: 'deepseek',
+      provider: 'deepseek',
+      modelId: process.env.ATOMS_MODEL || 'deepseek-v4-flash',
+      apiKey: process.env.DEEPSEEK_API_KEY,
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      label: `DeepSeek ${process.env.ATOMS_MODEL || 'deepseek-v4-flash'}`,
+    };
+  }
+  // 开发期回退：本地 newapi 网关。线上必须设置 DEEPSEEK_API_KEY。
+  // 缺 key 直接抛：静默传空串只会在第一次请求时以更难懂的错误失败。
+  const key = process.env.DSH_NEWAPI_KEY || process.env.OPENAI_API_KEY;
+  if (!key) {
+    throw new Error('No model credentials: set DEEPSEEK_API_KEY (production) or DSH_NEWAPI_KEY/OPENAI_API_KEY (local gateway).');
+  }
+  return {
+    kind: 'newapi',
+    provider: 'newapi',
+    modelId: process.env.ATOMS_MODEL || 'deepseek-v4-flash',
+    apiKey: key,
+    apiKeyEnv: process.env.DSH_NEWAPI_KEY ? 'DSH_NEWAPI_KEY' : 'OPENAI_API_KEY',
+    baseUrl: process.env.ATOMS_GATEWAY_URL || 'http://localhost:13000/v1',
+    label: `Gateway ${process.env.ATOMS_MODEL || 'deepseek-v4-flash'}`,
+  };
+}
+
+/**
+ * Run one user turn for a project.
+ * @param {object} opts
+ * @param {string} opts.projectId
+ * @param {string} opts.cwd  absolute work dir for this project's files
+ * @param {string} opts.prompt
+ * @param {(ev: object) => void} opts.emit  structured event sink (already persisted by caller if needed)
+ * @param {Array<{role:string, content:string}>} opts.history  prior conversation (for a fresh session each turn)
+ * @returns {Promise<{files: object, validation: object, summary: string, durationMs: number, model: string, error?: string}>}
+ */
+export async function runTurn(opts) {
+  const { projectId, cwd, prompt, emit, history = [] } = opts;
+  mkdirSync(cwd, { recursive: true });
+  const started = Date.now();
+  const cfg = resolveProvider();
+  let summary = '';
+  let validateCalled = false;
+  let lastValidation = { ok: false, errors: ['validate_app was not called'], warnings: [] };
+  let planStages = [];
+
+  // 为什么每轮新建 session：pi 的会话状态在内存里，SQLite 才是事实源。历史消息从 DB 回放给 pi，
+  // 这样进程重启 / 多实例都不丢上下文；代价是每轮多付一次历史 token，笔试规模可接受。
+  // pi 的 auth/registry 文件不放在项目 workspace（会污染生成产物），由调用方指定目录。
+  const sessionManager = SessionManager.inMemory(cwd);
+  const piStateDir = opts.stateDir || path.join(cwd, '..', '.pi-state', sanitizeId(projectId));
+  mkdirSync(piStateDir, { recursive: true });
+  const authStorage = AuthStorage.create(path.join(piStateDir, 'auth.json'));
+  authStorage.setRuntimeApiKey(cfg.provider, cfg.apiKey);
+  const modelRegistry = ModelRegistry.create(authStorage, path.join(piStateDir, 'models.json'));
+  if (cfg.kind === 'newapi') {
+    // 本地网关不是 pi 内置 provider，直接向 registry 注册（不走 extension，时序更确定）。
+    modelRegistry.registerProvider(cfg.provider, {
+      name: 'Local gateway (dev)',
+      baseUrl: cfg.baseUrl,
+      // 写 env 变量名而不是明文：pi 的 resolveConfigValue 会解析；注册表里不出现 key。
+      apiKey: cfg.apiKeyEnv,
+      api: 'openai-completions',
+      models: [{
+        id: cfg.modelId,
+        name: cfg.modelId,
+        reasoning: false,
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 16384,
+      }],
+    });
+  }
+
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: path.join(cwd, '.pi'),
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPrompt: SYSTEM_PROMPT,
+  });
+  await resourceLoader.reload();
+
+  const model = cfg.kind === 'deepseek'
+    ? getModel('deepseek', cfg.modelId)
+    : modelRegistry.find(cfg.provider, cfg.modelId);
+  if (!model) throw new Error(`model not found: ${cfg.provider}/${cfg.modelId}`);
+
+  const reportPlan = defineTool({
+    name: 'report_plan',
+    label: 'Report plan',
+    description: 'Report a planning stage. stage="brief": what the app does (PM). stage="architecture": files and data keys (architect). Call this BEFORE writing any file.',
+    promptSnippet: 'report_plan: report PM brief / architecture before coding',
+    parameters: {
+      type: 'object',
+      properties: {
+        stage: { type: 'string', enum: ['brief', 'architecture'] },
+        title: { type: 'string' },
+        items: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['stage', 'title', 'items'],
+    },
+    async execute(_id, params) {
+      planStages.push(params);
+      emit({ type: 'plan', stage: params.stage, title: params.title, items: params.items });
+      const text = `Recorded ${params.stage}: ${params.title}`;
+      return { content: [{ type: 'text', text }], details: {} };
+    },
+  });
+
+  const validateAppTool = defineTool({
+    name: 'validate_app',
+    label: 'Validate app',
+    description: 'Run QA on the files in the project directory. Returns errors (must fix) and warnings. Call after writing files; fix errors and call again (max 2 rounds).',
+    promptSnippet: 'validate_app: QA check; call after writing files',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      validateCalled = true;
+      const { files, validation } = readWorkspace(cwd);
+      lastValidation = validation;
+      emit({ type: 'validate', validation });
+      const lines = [
+        validation.ok ? 'QA PASSED.' : 'QA FAILED.',
+        ...validation.errors.map((e) => `ERROR: ${e}`),
+        ...validation.warnings.map((w) => `Warning: ${w}`),
+      ];
+      return { content: [{ type: 'text', text: lines.join('\n') }], details: validation };
+    },
+  });
+
+  const finishTurn = defineTool({
+    name: 'finish_turn',
+    label: 'Finish',
+    description: 'Call this exactly once when you are done: one-sentence summary for the user of what changed in this turn.',
+    promptSnippet: 'finish_turn: call once when done with a one-sentence summary',
+    parameters: {
+      type: 'object',
+      properties: { summary: { type: 'string', description: 'One sentence, user-facing, same language as the user.' } },
+      required: ['summary'],
+    },
+    async execute(_id, params) {
+      summary = params.summary || '';
+      return { content: [{ type: 'text', text: 'Done.' }], details: {} };
+    },
+  });
+
+  // 回放历史：pi 0.73 没有 session.agent.appendMessage；上下文来自 SessionManager 的 entries，
+  // 所以在 createAgentSession 之前把历史写进去，pi 启动时会自动 buildSessionContext。
+  // 只回放对话文本不回放工具调用：文件已经在 cwd 里，重放工具调用只会让模型以为要再做一遍。
+  for (const h of history) {
+    if (h.role === 'user') sessionManager.appendMessage({ role: 'user', content: h.content, timestamp: 0 });
+    else if (h.role === 'assistant') sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: h.content }], timestamp: 0 });
+  }
+
+  const CUSTOM_TOOL_NAMES = ['report_plan', 'validate_app', 'finish_turn'];
+  const { session } = await createAgentSession({
+    cwd,
+    model,
+    thinkingLevel: 'off',
+    // pi 0.73 的字段名：initialActiveToolNames（不是 tools）。bash 必须显式排除——
+    // 不能只靠 prompt 说"别用"：allowlist 是硬边界，prompt 是软约束。
+    initialActiveToolNames: ['read', 'write', 'edit', ...CUSTOM_TOOL_NAMES],
+    allowedToolNames: ['read', 'write', 'edit', ...CUSTOM_TOOL_NAMES],
+    customTools: [reportPlan, validateAppTool, finishTurn],
+    sessionManager,
+    authStorage,
+    modelRegistry,
+    resourceLoader,
+  });
+
+  const unsubscribe = session.subscribe((ev) => {
+    switch (ev.type) {
+      case 'tool_execution_start':
+        emit({ type: 'tool_start', tool: ev.toolName, args: sanitizeArgs(ev.toolName, ev.args) });
+        break;
+      case 'tool_execution_end':
+        emit({ type: 'tool_end', tool: ev.toolName, isError: !!ev.isError });
+        break;
+      case 'message_update':
+        if (ev.assistantMessageEvent.type === 'text_delta') emit({ type: 'text_delta', delta: ev.assistantMessageEvent.delta });
+        break;
+      case 'auto_retry_start':
+        emit({ type: 'retry', attempt: ev.attempt, maxAttempts: ev.maxAttempts, error: ev.errorMessage });
+        break;
+      default:
+        break;
+    }
+  });
+
+  let error;
+  try {
+    await session.prompt(prompt);
+  } catch (e) {
+    error = e?.message || String(e);
+    emit({ type: 'error', message: error });
+  } finally {
+    unsubscribe();
+    session.dispose();
+  }
+
+  // 兜底：模型没按流程调 validate_app（小模型常见）也要有校验结果，否则前端拿不到 QA 结论。
+  if (!validateCalled) {
+    const { validation } = readWorkspace(cwd);
+    lastValidation = validation;
+    emit({ type: 'validate', validation });
+  }
+  if (!summary) {
+    const { files: out } = readWorkspace(cwd);
+    const n = Object.keys(out).length;
+    summary = n ? `已生成 ${n} 个文件` : '本轮没有产出文件';
+  }
+
+  const { files } = readWorkspace(cwd);
+  const durationMs = Date.now() - started;
+  return { files, validation: lastValidation, summary, durationMs, model: `${cfg.provider}/${cfg.modelId}`, error, planStages };
+}
+
+// ---------- helpers ----------
+const APP_FILES = new Set(['index.html', 'styles.css', 'app.js']);
+
+/** Read the generated app files from cwd. Only known filenames; everything else (pi state) is ignored. */
+export function readWorkspace(cwd) {
+  const files = {};
+  for (const name of APP_FILES) {
+    const p = path.join(cwd, name);
+    if (existsSync(p)) files[name] = readFileSync(p, 'utf8');
+  }
+  return { files, validation: validateApp(files) };
+}
+
+/** 工具参数只保留前端展示需要的元信息——文件内容本身不进事件流（文件在版本快照里）。 */
+function sanitizeArgs(tool, args) {
+  if (!args || typeof args !== 'object') return args;
+  const rel = (p) => (typeof p === 'string' ? path.basename(p) : p);
+  if (tool === 'write' && typeof args.content === 'string') {
+    return { path: rel(args.path), bytes: args.content.length };
+  }
+  if (tool === 'edit') {
+    const edits = Array.isArray(args.edits) ? args.edits : (args.oldText !== undefined ? [args] : []);
+    return {
+      path: rel(args.path),
+      edits: edits.map((e) => ({ oldChars: (e.oldText || '').length, newChars: (e.newText || '').length })),
+    };
+  }
+  if (tool === 'read') return { path: rel(args.path) };
+  return args;
+}
+
+/** Seed a project's work dir from a stored version (so follow-up turns start from the current files). */
+export function seedWorkspace(cwd, files) {
+  mkdirSync(cwd, { recursive: true });
+  for (const [name, content] of Object.entries(files || {})) {
+    if (!APP_FILES.has(name)) continue;
+    writeFileSync(path.join(cwd, name), content);
+  }
+}
+
+/** projectId 会进文件路径：只留 [A-Za-z0-9_-]，防止 ../ 逃逸。 */
+export function sanitizeId(id) {
+  const s = String(id || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return s || 'x';
+}
+
+export { SYSTEM_PROMPT };

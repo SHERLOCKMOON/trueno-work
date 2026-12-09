@@ -1,0 +1,27 @@
+# 阿里云轻量应用服务器 / ECS 上的最小编排。
+# 用法：
+#   cd trueno_work
+#   mkdir -p ../data && sudo docker compose up -d --build
+# 前置：同目录有 .env（DEEPSEEK_API_KEY=... 等），见 .env.example
+services:
+  atoms:
+    build: .
+    image: atoms-demo:latest
+    container_name: atoms-demo
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # 覆盖 .env 里的相对路径：容器内统一走 /app/data（对应下方挂载）
+      ATOMS_DATA_DIR: /app/data
+      PORT: "8787"
+    ports:
+      - "8787:8787"
+    volumes:
+      # 数据在主机的 trueno_work 同级 data/ 目录，重建容器不丢
+      - ../data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

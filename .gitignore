@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# build output
+web/dist/
+
+# runtime data (never commit)
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+
+# secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
