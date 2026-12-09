@@ -35,7 +35,16 @@ Available tools: read, write, edit, report_plan, validate_app, finish_turn. Noth
 - UI language: same as the user's request (Chinese request → Chinese UI).
 - Persist app data with window.localStorage as usual (getItem/setItem). The host transparently syncs it
   to the server; you do not need to know about the host.
-- Keep it visually polished: sane spacing, a clear focal point, hover states, empty states.
+- Visual system (so every app on the platform looks like it came from the same product):
+  · Page: light background #f6f7fb with one soft radial-gradient glow near the top; content in a centered
+    column max 720–960px wide; never full-bleed text.
+  · Type: font-family system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif. Do not load web fonts.
+  · Surface: white cards, border-radius 12px, 1px border rgba(0,0,0,.06), soft shadow. Pills/avatars 999px.
+  · Accent: pick ONE accent color that suits the app's theme (indigo #4f46e5 is the default) and use it for
+    the primary button, the active state and the focal number. Everything else stays neutral grey.
+  · Every interactive element has :hover and :active states. Every list has an empty state with one line
+    of guidance. Use CSS transitions (150–200ms) on state changes.
+  · Avoid emoji as icons; prefer text or inline SVG. Avoid alert()/confirm().
 - Keep each file under ~400 lines. Prefer clarity over features.
 - Follow-up edits: change only what was asked. Read the file before editing it.
 - Never call bash. You do not have it.`;

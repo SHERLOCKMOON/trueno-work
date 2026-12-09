@@ -7,7 +7,7 @@ import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId } from './kernel.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage } from './publish.mjs';
-import { TEMPLATES } from './seed.mjs';
+import { TEMPLATES, SHOWCASE } from './seed.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const WORK_DIR = process.env.ATOMS_WORK_DIR || path.join(__dirname, '..', 'data', 'work');
@@ -21,6 +21,37 @@ const running = new Set();
 router.get('/health', (_req, res) => res.json({ ok: true, provider: providerLabel() }));
 
 router.get('/templates', (_req, res) => res.json({ templates: TEMPLATES }));
+
+// ---------- showcase（成品模板）----------
+// 列表不带 files：4 份产物共 ~85 KB，首页列表拉这个纯属浪费；缩略图走各自的 /thumb。
+router.get('/showcase', (_req, res) => {
+  res.json({ showcase: SHOWCASE.map(({ files, ...meta }) => meta) });
+});
+
+// 缩略图 = 和预览完全相同的渲染管线（css/js 内联、去掉外链），只是不带 bootstrap/KV：
+// mode 不是 preview/public，bootstrap 第一行就 return，脚本零开销。
+// 不能直接给裸 index.html：srcdoc 里的 <link href="styles.css"> 会按父页解析成 /styles.css，
+// 而那是 SPA 回退的 index.html（200 text/html），样式表解析失败 → 缩略图是无样式的。
+router.get('/showcase/:id/thumb', (req, res) => {
+  const s = SHOWCASE.find((x) => x.id === req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  res.type('html').send(renderApp(s.files, { mode: 'thumb' }));
+});
+
+// 从成品开一个项目：不跑 agent，直接把产物落成 v1。
+// 消息流只写一条真实的 version 消息（不伪造 plan/write 事件）：
+// 前端历史回放能显示 v1 卡片，下一轮 /run 的历史过滤（只认 kind:'version'）也能把它喂给模型。
+router.post('/showcase/:id', async (req, res) => {
+  const s = SHOWCASE.find((x) => x.id === req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const p = await db.createProject({ name: s.name, prompt: s.prompt });
+  seedWorkspace(workDir(p.id), s.files);
+  const summary = `来自模板「${s.name}」`;
+  const validation = validateApp(s.files);
+  const v = await db.addVersion({ projectId: p.id, summary, files: s.files, validation, model: 'showcase', durationMs: 0 });
+  await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'version', content: { version: v.n, summary: v.summary, validation: v.validation } });
+  res.status(201).json({ project: await db.getProject(p.id) });
+});
 
 function providerLabel() {
   if (process.env.DEEPSEEK_API_KEY) return 'deepseek';
@@ -277,7 +308,7 @@ function renderApp(files, { projectId, mode, kv }) {
 /** localStorage 垫片。
  *  preview 模式（工作台 iframe，opaque origin 没有自己的 localStorage）：内存镜像 + postMessage 落到服务端 KV。
  *  KV 在渲染时内联（__KV__），app 启动就是正确状态——postMessage hydrate 永远晚于同步初始化脚本，会有竞态。
- *  public 模式（/view 顶层页）：不碰 localStorage——访客用的是浏览器自己的存储，各访客互不干扰，
+ *  其他模式（public /view 顶层页、thumb 缩略图）：不碰 localStorage——访客用的是浏览器自己的存储，各访客互不干扰，
  *  也绝不写回作者的 KV（否则任何人打开链接都能篡改作者数据）。
  *
  *  选取层（visual edit）：父页发 atoms:pick:start 后进入"点选"态，点击元素 → 回 atoms:pick（元素路径 + 文本片段），
@@ -285,7 +316,7 @@ function renderApp(files, { projectId, mode, kv }) {
 function renderBootstrap() {
   return `(function(){
   var MODE = '__MODE__';
-  if (MODE === 'public') return;
+  if (MODE !== 'preview') return;
   var mem = __KV__ || {};
   var pending = [];
   function flush(){ while(pending.length){ var m = pending.shift(); try{ parent.postMessage(m, '*'); }catch(e){} } }

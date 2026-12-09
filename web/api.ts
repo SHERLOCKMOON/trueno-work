@@ -1,5 +1,5 @@
 // web/api.ts — 前端唯一和 /api 说话的地方。组件不直接 fetch。
-import type { Project, Version, Message, Template, Files, Validation, RunEvent } from './types';
+import type { Project, Version, Message, Template, Showcase, Files, Validation, RunEvent } from './types';
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -13,6 +13,10 @@ async function json<T>(res: Response): Promise<T> {
 export const api = {
   health: () => fetch('/api/health').then((r) => json<{ ok: boolean; provider: string }>(r)),
   templates: () => fetch('/api/templates').then((r) => json<{ templates: Template[] }>(r)),
+
+  showcase: () => fetch('/api/showcase').then((r) => json<{ showcase: Showcase[] }>(r)),
+  createShowcase: (id: string) => fetch(`/api/showcase/${id}`, { method: 'POST' }).then((r) => json<{ project: Project }>(r)),
+  showcaseThumbUrl: (id: string) => `/api/showcase/${id}/thumb`,
 
   listProjects: () => fetch('/api/projects').then((r) => json<{ projects: Project[] }>(r)),
   createProject: (name: string, prompt: string) =>

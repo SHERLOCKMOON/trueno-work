@@ -60,11 +60,21 @@ a { color: var(--arch); text-decoration: none; }
 .home-footer p { margin: 0 0 4px; }
 .home-footer a { color: var(--ink-2); }
 .templates h2, .recent h2 { font-size: 16px; font-weight: 600; margin: 0 0 14px; }
-.template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-.template { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; transition: border-color .15s, transform .15s; }
-.template:hover:not(:disabled) { border-color: var(--ink-3); transform: translateY(-1px); }
-.template strong { font-weight: 600; }
-.template span { color: var(--ink-2); font-size: 12px; }
+.templates h2 .muted { font-weight: 400; font-size: 12px; margin-left: 8px; }
+/* 成品模板卡：缩略图是真实渲染（iframe），卡片本身只是边框 + 名称行，视觉重量让给缩略图 */
+.showcase-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.showcase-card { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); display: flex; flex-direction: column; transition: border-color .15s, transform .15s; }
+.showcase-card:hover:not(:disabled) { border-color: var(--ink-3); transform: translateY(-2px); }
+.showcase-card:disabled { opacity: .6; cursor: not-allowed; }
+.showcase-card .thumb { border-bottom: 0; cursor: inherit; }
+.showcase-meta { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.showcase-meta strong { font-weight: 600; }
+.showcase-meta span { color: var(--ink-2); font-size: 12px; }
+/* 需求模板降级为一行文字链接：它是次级入口，不该和成品卡抢注意力 */
+.template-links { margin: 14px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.8; }
+.template-links .link { color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; padding: 0 1px; }
+.template-links .link:hover:not(:disabled) { color: var(--ink); text-decoration-color: var(--ink-3); }
+.template-links .link:disabled { opacity: .5; cursor: not-allowed; }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .project-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); transition: border-color .15s; }
 .project-card:hover { border-color: var(--ink-3); }

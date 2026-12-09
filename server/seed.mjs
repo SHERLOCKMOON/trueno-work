@@ -1,5 +1,8 @@
 // server/seed.mjs — 首次启动时放一个示例项目，评测人不必空想需求就能看到完整体验。
 // 示例的文件是手写的真实静态应用（和 agent 产物同形态），消息是真实事件形状，前端不用区分。
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as db from './db.mjs';
 import { validateApp } from './validate.mjs';
 
@@ -137,10 +140,52 @@ li.done .name { text-decoration: line-through; color: #9ca3af; }
   console.log(`[seed] created sample project "${p.name}" (${p.slug}) with 2 versions`);
 }
 
-/** 需求模板：新建项目时的起点。 */
+/**
+ * 需求模板：只有一句话需求，点了要等 agent 跑一轮（10–30 秒）才有东西看。
+ * 它是 SHOWCASE 的次级入口（想从自己的需求出发的人用），不是展示品。
+ */
 export const TEMPLATES = [
-  { id: 'todo', name: '待办清单', prompt: '一个待办清单应用：添加、完成、删除、按状态筛选，顶部显示完成进度条' },
-  { id: 'expense', name: '记账本', prompt: '一个极简记账本：记录每笔支出和类别，按类别汇总，显示本月总支出和简单的分类占比条' },
-  { id: 'kanban', name: '看板', prompt: '一个三列看板（待办 / 进行中 / 已完成）：添加卡片、点击卡片在列之间移动' },
-  { id: 'dashboard', name: '数据面板', prompt: '一个个人数据面板：显示本周专注时长、喝水杯数、步数的柱状图，用纯 CSS 画柱子，数据可以手动录入' },
+  { id: 'expense', name: '记账本', description: '记支出、按类别汇总', prompt: '一个极简记账本：记录每笔支出和类别，按类别汇总，显示本月总支出和简单的分类占比条' },
+  { id: 'habit', name: '习惯打卡', description: '每日打卡、连续天数', prompt: '一个极简的习惯打卡应用：添加习惯，每天一键打卡，显示每个习惯的连续天数，数据保存在本地' },
 ];
+
+/**
+ * 成品模板：真实生成结果，点开立刻是一个可用的 v1，再用对话迭代。
+ *
+ * 文件不在代码里内联，而是 server/showcase/<id>.json 各存一份 {index.html, styles.css, app.js}：
+ * 这些是从 versions.files 原样导出的产物（每份 15–30 KB），内联进来会把 seed.mjs 撑成不可读的字符串墙；
+ * 按文件存也让"换一个更好的成品"变成替换一个 json，不用改代码。
+ * 启动时一次性读进内存，之后都是同步访问。
+ */
+const SHOWCASE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'showcase');
+
+/** id → 展示名 / 一句话描述 / 原始需求（成为新项目的 prompt，让后续对话知道这个应用是干什么的）。 */
+const SHOWCASE_META = {
+  pomodoro: { name: '番茄钟', description: '25 分钟一轮，进度环 + 到点提示', prompt: '一个倒计时番茄钟：25 分钟一轮，开始/暂停/重置，到点提示，页面有当前轮数' },
+  dashboard: { name: '数据面板', description: '本周专注 / 喝水 / 步数柱状图', prompt: '一个个人数据面板：显示本周专注时长、喝水杯数、步数的柱状图，用纯 CSS 画柱子，数据可以手动录入' },
+  kanban: { name: '看板', description: '待办 / 进行中 / 已完成三列', prompt: '一个三列看板（待办 / 进行中 / 已完成）：添加卡片、点击卡片在列之间移动' },
+  todo: { name: '待办清单', description: '添加、完成、筛选，顶部进度条', prompt: '一个待办清单应用：添加、完成、删除、按状态筛选，顶部显示完成进度条' },
+};
+
+function loadShowcase() {
+  const out = [];
+  for (const [id, meta] of Object.entries(SHOWCASE_META)) {
+    let files;
+    try {
+      files = JSON.parse(readFileSync(path.join(SHOWCASE_DIR, `${id}.json`), 'utf8'));
+    } catch (e) {
+      // 缺文件不该拖垮整个服务：首页少一张卡，但日志里有迹可循
+      console.warn(`[showcase] skipped "${id}": ${e.message}`);
+      continue;
+    }
+    const validation = validateApp(files);
+    if (!validation.ok) {
+      console.warn(`[showcase] skipped "${id}": validation failed: ${validation.errors.join('; ')}`);
+      continue;
+    }
+    out.push({ id, ...meta, files });
+  }
+  return out;
+}
+
+export const SHOWCASE = loadShowcase();

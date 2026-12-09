@@ -27,6 +27,9 @@ export type Version = {
 
 export type Template = { id: string; name: string; description: string; prompt: string };
 
+/** 成品模板（server/seed.mjs SHOWCASE 的列表形状，不含 files）。 */
+export type Showcase = { id: string; name: string; description: string; prompt: string };
+
 // ---- 消息（DB 里的 messages 表）----
 export type Message =
   | { role: 'user'; kind: 'text'; content: { text: string }; created_at: number }

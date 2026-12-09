@@ -1,13 +1,14 @@
-// web/components/ProjectList.tsx — 首页：模板起手 + 项目网格。没有账号体系，打开即用。
+// web/components/ProjectList.tsx — 首页：成品模板起手 + 项目网格。没有账号体系，打开即用。
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { BRAND_PARTS, TAGLINE, FOOTER } from '../brand';
-import type { Project, Template } from '../types';
+import type { Project, Template, Showcase } from '../types';
 
 type Props = { onOpen: (id: string) => void };
 
 export function ProjectList({ onOpen }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null);
+  const [showcase, setShowcase] = useState<Showcase[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -16,6 +17,8 @@ export function ProjectList({ onOpen }: Props) {
 
   useEffect(() => {
     api.listProjects().then((r) => setProjects(r.projects)).catch((e) => setErr((e as Error).message));
+    // showcase 列表拉不到（比如后端还没重启到带这条路由的版本）就当没有：首页其余部分照常用
+    api.showcase().then((r) => setShowcase(r.showcase)).catch(() => setShowcase([]));
     api.templates().then((r) => setTemplates(r.templates)).catch(() => {});
   }, []);
 
@@ -25,6 +28,19 @@ export function ProjectList({ onOpen }: Props) {
     setErr(null);
     try {
       const { project } = await api.createProject(n.trim() || p.trim().slice(0, 24), p.trim());
+      onOpen(project.id);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const createFromShowcase = async (s: Showcase) => {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const { project } = await api.createShowcase(s.id);
       onOpen(project.id);
     } catch (e) {
       setErr((e as Error).message);
@@ -58,27 +74,44 @@ export function ProjectList({ onOpen }: Props) {
       </form>
 
       <section className="templates">
-        <h2>从模板开始</h2>
-        <div className="template-grid">
-          {templates.map((t) => (
-            <button key={t.id} className="template" onClick={() => create(t.name, t.prompt)} disabled={busy}>
-              <strong>{t.name}</strong>
-              <span>{t.description}</span>
+        <h2>从成品开始 <span className="muted">点开即用，再用对话改</span></h2>
+        {showcase === null && <p className="muted">加载中…</p>}
+        <div className="showcase-grid">
+          {showcase?.map((s) => (
+            <button key={s.id} className="showcase-card" onClick={() => createFromShowcase(s)} disabled={busy} title={`用「${s.name}」开一个新应用`}>
+              <div className="thumb">
+                <iframe title={s.name} sandbox="" tabIndex={-1} src={api.showcaseThumbUrl(s.id)} loading="lazy" />
+              </div>
+              <div className="showcase-meta">
+                <strong>{s.name}</strong>
+                <span>{s.description}</span>
+              </div>
             </button>
           ))}
         </div>
+        {templates.length > 0 && (
+          <p className="template-links">
+            或从一个需求开始（会生成 10–30 秒）：
+            {templates.map((t, i) => (
+              <span key={t.id}>
+                {i > 0 && ' · '}
+                <button className="link" onClick={() => create(t.name, t.prompt)} disabled={busy} title={t.description}>{t.name}</button>
+              </span>
+            ))}
+          </p>
+        )}
       </section>
 
       <section className="recent">
         <h2>我的应用 <span className="muted">{projects ? projects.length : ''}</span></h2>
         {projects === null && <p className="muted">加载中…</p>}
-        {projects && projects.length === 0 && <p className="muted">还没有应用。从上面开始，或者点一个模板。</p>}
+        {projects && projects.length === 0 && <p className="muted">还没有应用。从上面开始，或者点一个成品模板。</p>}
         <div className="project-grid">
           {projects?.map((p) => (
             <ProjectCard key={p.id} p={p} onOpen={() => onOpen(p.id)} onDelete={async () => {
               if (!confirm(`删除「${p.name}」？所有版本和数据都会消失，不可恢复。`)) return;
-              await api.deleteProject(p.id).catch(() => {});
-              setProjects((ps) => ps?.filter((x) => x.id !== p.id) ?? ps);
+               await api.deleteProject(p.id).catch(() => {});
+               setProjects((ps) => ps?.filter((x) => x.id !== p.id) ?? ps);
             }} />
           ))}
         </div>
@@ -93,17 +126,14 @@ export function ProjectList({ onOpen }: Props) {
 }
 
 function ProjectCard({ p, onOpen, onDelete }: { p: Project; onOpen: () => void; onDelete: () => void }) {
-  const [thumb, setThumb] = useState<string>('');
-  // 缩略图：直接拿当前版本的 HTML 当 iframe 内容，零成本还原真实外观
-  useEffect(() => {
-    if (!p.current_version) return;
-    api.getVersion(p.id, p.current_version).then(({ version }) => setThumb(version.files?.['index.html'] ?? '')).catch(() => {});
-  }, [p.id, p.current_version]);
   const d = new Date(p.created_at);
+  // 缩略图走 /preview：服务端已经把 css/js 内联成一个文档。早先是 srcdoc={index.html}，
+  // 但 srcdoc 里的 <link href="styles.css"> 按父页解析成 /styles.css —— 那是 SPA 回退的 HTML，样式表解析失败，
+  // 结果所有卡片都是无样式的。sandbox="" 下脚本不执行，bootstrap 无副作用。
   return (
     <div className={`project-card ${p.status === 'running' ? 'running' : ''}`}>
       <div className="thumb" onClick={onOpen}>
-        {thumb ? <iframe title={p.name} sandbox="" tabIndex={-1} srcDoc={thumb} /> : <span className="muted">v{p.current_version}</span>}
+        {p.current_version ? <iframe title={p.name} sandbox="" tabIndex={-1} src={api.previewUrl(p.id, p.current_version)} loading="lazy" /> : <span className="muted">v{p.current_version}</span>}
       </div>
       <div className="project-meta">
         <button className="project-title" onClick={onOpen}>{p.name}</button>
