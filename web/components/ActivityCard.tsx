@@ -21,8 +21,10 @@ function fmtBytes(n: unknown) {
   return typeof n === 'number' ? `${(n / 1024).toFixed(1)} KB` : '';
 }
 
-export function ActivityCard({ a }: { a: Activity }) {
-  const [open, setOpen] = useState(false);
+export function ActivityCard({ a, onAdjust }: { a: Activity; onAdjust?: (title: string, items: string[]) => void }) {
+  // 架构卡默认展开：Atoms 的「审查架构」步骤——用户先看到方案，再决定要不要调整。
+  // brief 卡仍默认折叠（需求梳理是 agent 自己的复述，不是用户要审的东西）。
+  const [open, setOpen] = useState(a.kind === 'plan' && a.stage === 'architecture');
   if (a.kind === 'plan') {
     const m = STAGE_META[a.stage] ?? STAGE_META.brief;
     return (
@@ -37,6 +39,13 @@ export function ActivityCard({ a }: { a: Activity }) {
           <ul className="activity-body">
             {a.items.map((it, i) => <li key={i}>{it}</li>)}
           </ul>
+        )}
+        {a.stage === 'architecture' && onAdjust && (
+          // 语义诚实：agent 不会因为点了这个就停下——它把架构原文带回输入框，
+          // 用户改完发送即是**下一轮**的输入（和 Visual Editor 的 chip 同一套机制）。
+          <button type="button" className="btn-ghost small adjust" onClick={() => onAdjust(a.title, a.items)} title="把这份架构带回输入框，改成你要的样子再发送（作为下一轮）">
+            调整架构
+          </button>
         )}
       </div>
     );

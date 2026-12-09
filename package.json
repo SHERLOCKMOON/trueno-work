@@ -19,7 +19,9 @@
     "@mariozechner/pi-coding-agent": "0.73.1",
     "express": "^5.1.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

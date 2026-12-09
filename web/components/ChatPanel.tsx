@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../types';
 import type { LiveTurn } from '../hooks';
 import { ActivityCard } from './ActivityCard';
+import { Markdown } from './Markdown';
 import type { PickedElement } from './PreviewPane';
 
 type Props = {
@@ -17,6 +18,16 @@ type Props = {
   picked: PickedElement | null;
   onClearPick: () => void;
 };
+
+/** 「调整架构」把架构原文带回输入框的模板；用户只填最后一行「我的要求」。 */
+export function adjustTemplate(title: string, items: string[]): string {
+  return [
+    `调整架构「${title}」——保留合理部分，按我的要求改：`,
+    ...items.map((it) => `- ${it}`),
+    '',
+    '我的要求：',
+  ].join('\n');
+}
 
 function fmtTime(ts: number) {
   const d = new Date(ts);
@@ -36,6 +47,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
   const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const stickBottom = useRef(true);
 
   useEffect(() => { setNameDraft(projectName); }, [projectName]);
@@ -62,6 +74,19 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
     onClearPick();
   };
 
+  // 「调整架构」：把模板填进输入框并把光标放到「我的要求：」后面，用户接着写就行。
+  // 运行中不给用：agent 正在按这份架构写文件，此刻"调整"会让人以为能拦住它。
+  const adjustPlan = (title: string, items: string[]) => {
+    const t = adjustTemplate(title, items);
+    setText(t);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(t.length, t.length);
+    });
+  };
+
   // 把 DB 消息渲染成列表；连续 event 消息合并为一张活动卡组（回放）
   const rows: React.ReactNode[] = [];
   let group: Message[] = [];
@@ -69,7 +94,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
     if (!group.length) return;
     rows.push(
       <div key={key} className="activity-group">
-        {group.map((m, i) => (m.role === 'event' ? <ActivityCard key={i} a={toActivity(m)} /> : null))}
+        {group.map((m, i) => (m.role === 'event' ? <ActivityCard key={i} a={toActivity(m)} onAdjust={running ? undefined : adjustPlan} /> : null))}
       </div>,
     );
     group = [];
@@ -89,7 +114,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
         </div>,
       );
     } else if (m.kind === 'text' && m.content.text) {
-      rows.push(<div key={`a${i}`} className="bubble assistant"><div className="bubble-text">{m.content.text}</div><span className="time">{fmtTime(m.created_at)}</span></div>);
+      rows.push(<div key={`a${i}`} className="bubble assistant"><div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
     }
   });
   flushGroup('g-end');
@@ -114,7 +139,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
           </div>
         )}
         {rows}
-        {live && <LiveView live={live} />}
+        {live && <LiveView live={live} onAdjust={running ? undefined : adjustPlan} />}
       </div>
 
       <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -127,6 +152,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
           </div>
         )}
         <textarea
+          ref={inputRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -146,15 +172,42 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
   );
 }
 
-/** 当前轮次的实时渲染：活动卡逐个出现，assistant 文本流式追加。 */
-function LiveView({ live }: { live: LiveTurn }) {
+/** 当前轮次的实时渲染：思考流 → 活动卡逐个出现 → assistant 文本流式追加。 */
+function LiveView({ live, onAdjust }: { live: LiveTurn; onAdjust?: (title: string, items: string[]) => void }) {
   return (
     <div className="live-turn">
-      {live.activities.map((a, i) => <ActivityCard key={i} a={a} />)}
-      {live.text && <div className="bubble assistant streaming"><div className="bubble-text">{live.text}</div></div>}
-      {!live.done && live.activities.every((a) => a.kind === 'tool' && a.status === 'running' || a.kind === 'plan') && (
+      {live.thinking && <ThinkingBlock live={live} />}
+      {live.activities.map((a, i) => <ActivityCard key={i} a={a} onAdjust={onAdjust} />)}
+      {live.text && <div className="bubble assistant streaming"><div className="bubble-text"><Markdown text={live.text} /></div></div>}
+      {!live.done && !live.thinking && live.activities.every((a) => a.kind === 'tool' && a.status === 'running' || a.kind === 'plan') && (
         <div className="thinking"><span /><span /><span /></div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 思考流：展示模型的推理文本（DeepSeek reasoning_content）。
+ * 默认展开；一旦模型开始动手（首个 tool_start）或开始回复（首个 text_delta）就自动折叠成一行，
+ * 之后用户仍可手动展开回看。折叠状态由用户点击后锁定，不被后续事件覆盖。
+ */
+function ThinkingBlock({ live }: { live: LiveTurn }) {
+  const busy = live.activities.some((a) => a.kind === 'tool') || !!live.text;
+  const [userToggled, setUserToggled] = useState(false);
+  const [open, setOpen] = useState(true);
+  useEffect(() => {
+    if (busy && !userToggled) setOpen(false);
+  }, [busy, userToggled]);
+  const toggle = () => { setUserToggled(true); setOpen((o) => !o); };
+  return (
+    <div className={`think-block${open ? ' open' : ''}`}>
+      <button type="button" className="think-head" onClick={toggle} aria-expanded={open}>
+        <span className="chev">{open ? '▾' : '▸'}</span>
+        {live.done ? '思考过程' : '思考中…'}
+        <span className="think-len">{live.thinking.length} 字符</span>
+      </button>
+      {/* 折叠时不卸载：文本留在 DOM 里（display:none），流式追加照常进行，展开时不用重新攒 */}
+      <div className="thinking-text" hidden={!open}>{live.thinking}</div>
     </div>
   );
 }

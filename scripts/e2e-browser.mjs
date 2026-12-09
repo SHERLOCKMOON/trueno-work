@@ -10,7 +10,8 @@ const CHROME = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Pro
 if (!CHROME) { console.error('chrome not found'); process.exit(1); }
 const PORT = 9333;
 const BASE = 'http://127.0.0.1:8787';
-const userDir = path.join(os.tmpdir(), 'atoms-e2e-profile');
+// 每轮用全新的 profile：持久 profile 会缓存旧 index.html（max-age=3600），改前端后 e2e 跑的还是旧 bundle。
+const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atoms-e2e-profile-'));
 const t0 = Date.now();
 const ts = () => `[${((Date.now() - t0) / 1000).toFixed(1)}s]`;
 const log = (...a) => console.log(ts(), ...a);
@@ -81,6 +82,10 @@ try {
   // ---- 1. 首页 ----
   await send('Page.navigate', { url: BASE + '/' });
   check(await waitFor(`document.querySelector('.home-hero') !== null`, 'home hero rendered'), 'home renders');
+  // 官方外壳层：品牌名四处同源（index.html title / hero / topbar / brand.ts），这里抓漂移
+  const brand = await evaluate(`({ title: document.title, hero: document.querySelector('.home-hero h1')?.textContent, tagline: document.querySelector('.home-hero .tagline')?.textContent, footer: document.querySelector('.home-footer p')?.textContent ?? '' })`);
+  log('brand:', JSON.stringify(brand));
+  check(brand.title.startsWith('TruenoWork') && brand.hero === 'TruenoWork' && (brand.tagline ?? '').includes('PM') && brand.footer.includes('TruenoWork'), 'brand shell: title/hero/tagline/footer consistent', JSON.stringify(brand));
   const cards0 = await evaluate(`document.querySelectorAll('.project-card').length`);
   log('project cards on home:', cards0);
   await shot('01-home');
@@ -212,6 +217,81 @@ try {
   check(await waitFor(`document.querySelector('iframe[title=app-preview].loaded') !== null`, 'preview reloaded', 15000), 'preview reloads');
   await shot('07-reload');
 
+  // ---- 5a. Markdown 渲染 + 思考流（chat-experience）----
+  // 两件事都在同一轮 follow-up 里验：
+  //  (a) Markdown：明确要求模型用 Markdown 列表回答；若渲染正确，DOM 里应有 <strong>/<li>，且不再有字面 "**"。
+  //      （纯文本渲染时 "**" 会原样出现在 textContent 里——这是最直接的"没渲染"证据。）
+  //  (b) 思考流：模型 reasoning（DeepSeek reasoning_content → SSE thinking_delta）应出现在 .thinking-text。
+  //      "没有 reasoning"是合法的（模型没开 / 服务端未重启加载转发），但"事件来了却没渲染"是 bug。
+  //      为了区分两者，发起前给页面的 fetch 打补丁：旁路记录 /run 响应流里 thinking_delta 的条数，
+  //      事件数 > 0 时 DOM 断言才是硬性的。
+  await evaluate(`(() => {
+    const orig = window.fetch; window.__e2eThinking = { events: 0, chars: 0, sawText: false };
+    window.fetch = async (...args) => {
+      const res = await orig(...args);
+      const url = typeof args[0] === 'string' ? args[0] : args[0]?.url ?? '';
+      if (!/\\/run$/.test(url) || !res.body) return res;
+      const [a, b] = res.body.tee();
+      (async () => { const r = new Response(b); const txt = await r.text(); for (const line of txt.split('\\n')) { if (!line.startsWith('data:')) continue; try { const ev = JSON.parse(line.slice(5)); if (ev.type === 'thinking_delta') { window.__e2eThinking.events++; window.__e2eThinking.chars += (ev.delta || '').length; } if (ev.type === 'text_delta') window.__e2eThinking.sawText = true; } catch {} } })();
+      return new Response(a, { status: res.status, statusText: res.statusText, headers: res.headers });
+    };
+    return true;
+  })()`);
+  // prompt 顺着 agent 的既定流程走（改一行文案 → report_plan → edit → validate → finish_turn），不要它"违抗"system prompt 直接回答——
+  // 那样模型行为不可预测（实测卡 180s+ 不结束）。只要求最终 summary 用 Markdown：列表 + **加粗**。
+  // 这样走的是真实链路，summary 作为 assistant 消息经 <Markdown> 渲染，正是要验的路径。
+  const mdPrompt = '小改一处：把页面标题改成「我的待办」，其他不动。最后总结时请用 Markdown 无序列表列出这次改动的 **文件名** 和 **改动内容** 两项，每项标题加粗。';
+  const versionsBefore = await evaluate(`document.querySelectorAll('.versions li.version').length`);
+  check(await typeInto('.composer textarea', mdPrompt), 'typed markdown follow-up');
+  check(await click(`b.classList.contains('btn-send')`), 'clicked 发送 for markdown follow-up');
+  // 思考流：live 窗口内轮询；最多等 40s（reasoning 通常在首个 tool_call/text 前到达）
+  const thinkSeen = await waitFor(`(() => { const t = document.querySelector('.thinking-text'); return !!t && t.textContent.trim().length > 0; })()`, 'thinking text visible', 40000);
+  const thinkState = await evaluate(`({ present: !!document.querySelector('.think-block'), len: (document.querySelector('.thinking-text')?.textContent || '').length, open: document.querySelector('.think-block')?.classList.contains('open') ?? null })`);
+  log('thinking DOM state:', JSON.stringify(thinkState));
+  if (thinkSeen) check(true, 'thinking text rendered in live view (.thinking-text non-empty)', JSON.stringify(thinkState));
+  else log('(tolerated) no thinking text observed during live window');
+  await shot('07b-thinking');
+  // 等这一轮结束：版本列表多一条（和首轮同一个确定性信号，不看按钮状态——发送按钮在 running 态是 .btn-stop）
+  check(await waitFor(`document.querySelectorAll('.versions li.version').length > ${versionsBefore} && document.querySelector('.btn-send') !== null`, 'markdown follow-up finished', 240000), 'markdown follow-up run finishes');
+  const thinkingSSE = await evaluate(`window.__e2eThinking`);
+  log('SSE thinking_delta observed via fetch patch:', JSON.stringify(thinkingSSE));
+  if (thinkSeen) {
+    // 来了且渲染了 → 两边都要对得上
+    check(thinkingSSE.events > 0, 'thinking SSE events were captured (DOM had text, so stream must have had thinking_delta)', JSON.stringify(thinkingSSE));
+  } else if (thinkingSSE.events > 0) {
+    // 来了但没渲染 → 硬失败（这正是本次要防的 bug）
+    check(false, 'thinking_delta arrived in SSE but .thinking-text was never rendered', JSON.stringify(thinkingSSE));
+  }
+  // 回复完成后自动折叠成一行：think-block 应仍然存在（可回看）但不再 open（若出现过思考）
+  if (thinkSeen) {
+    const collapsed = await evaluate(`(() => { const b = document.querySelector('.think-block'); return b ? { open: b.classList.contains('open'), head: b.querySelector('.think-head')?.textContent } : null; })()`);
+    log('think-block after done:', JSON.stringify(collapsed));
+    check(collapsed && !collapsed.open, 'thinking block auto-collapsed after reply', JSON.stringify(collapsed));
+    // 手动展开应能看到全文
+    await evaluate(`document.querySelector('.think-head').click()`);
+    await sleep(150);
+    check(await evaluate(`document.querySelector('.think-block').classList.contains('open') && (document.querySelector('.thinking-text')?.textContent || '').length > 0`), 'thinking block re-expands on click');
+  }
+  const md = await evaluate(`(() => { const b = [...document.querySelectorAll('.chat .bubble.assistant')].pop(); if (!b) return null; const m = b.querySelector('.md'); return { hasMd: !!m, strong: b.querySelectorAll('.md strong').length, li: b.querySelectorAll('.md li').length, literalStars: (b.textContent.match(/\\*\\*/g) || []).length, text: b.textContent.slice(0, 160) }; })()`);
+  log('markdown DOM:', JSON.stringify(md));
+  check(md?.hasMd && md.strong >= 1 && md.li >= 1 && md.literalStars === 0, 'assistant reply rendered as Markdown (<strong>/<li> present, no literal **)', JSON.stringify(md));
+  await shot('07c-markdown');
+
+  // ---- 5b. 架构审查卡（Atoms「审查架构」步骤）：回放态也要默认展开、可一键带回输入框 ----
+  // brief 卡默认折叠（agent 的复述不是用户要审的）；只有 architecture 卡有「调整架构」。
+  const archCard = await evaluate(`(() => {
+    const a = document.querySelector('.activity.stage-arch');
+    const b = document.querySelector('.activity.stage-pm');
+    return a ? { open: a.classList.contains('open'), items: a.querySelectorAll('.activity-body li').length, adjust: !!a.querySelector('.adjust'), briefOpen: b?.classList.contains('open') ?? null, briefAdjust: !!b?.querySelector('.adjust') } : null;
+  })()`);
+  check(archCard?.open && archCard.items > 0, 'architecture card replayed open with items', JSON.stringify(archCard));
+  check(archCard?.adjust === true && archCard.briefAdjust === false && archCard.briefOpen === false, 'only architecture card offers 调整架构; brief stays collapsed');
+  await evaluate(`document.querySelector('.activity.stage-arch .adjust').click()`);
+  await sleep(150);
+  const adj = await evaluate(`(() => { const el = document.querySelector('.composer textarea'); return { v: el.value, focus: document.activeElement === el, cursor: el.selectionStart }; })()`);
+  check(adj.v.startsWith('调整架构「') && adj.v.endsWith('我的要求：') && adj.focus && adj.cursor === adj.v.length, '调整架构 prefills composer, focuses, cursor at end', `${adj.v.length} chars`);
+  await evaluate(`(() => { const el = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+
   // ---- 6. 回首页看卡片 + 缩略图 ----
   await send('Page.navigate', { url: BASE + '/#/' });
   await sleep(500);
@@ -233,4 +313,7 @@ try {
 } finally {
   ws.close(); chrome.kill();
   for (const id of created) await fetch(`${BASE}/api/projects/${id}`, { method: 'DELETE' }).catch(() => {});
+  // Chrome 退出有延迟，残留文件会让 rm 失败；失败就留着（tmp 目录），不影响下一轮（下一轮是新目录）
+  await sleep(500);
+  try { fs.rmSync(userDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
 }

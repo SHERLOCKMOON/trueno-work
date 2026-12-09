@@ -40,6 +40,21 @@ Available tools: read, write, edit, report_plan, validate_app, finish_turn. Noth
 - Follow-up edits: change only what was asked. Read the file before editing it.
 - Never call bash. You do not have it.`;
 
+// 合法值 = pi-ai/dist/types.d.ts 的 ModelThinkingLevel（"off" | ThinkingLevel）。
+// 不静默吞非法值：运维填错却以为生效了，比直接报错更难发现。
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+
+/** 思考档位：默认开（思考流是核心体验），公网嫌慢可用 ATOMS_THINKING 降级，不必改代码。 */
+export function resolveThinkingLevel() {
+  const raw = process.env.ATOMS_THINKING;
+  if (raw === undefined || raw === '') return 'medium';
+  if (!THINKING_LEVELS.includes(raw)) {
+    console.warn(`[atoms] ATOMS_THINKING=${raw} is not one of ${THINKING_LEVELS.join('/')}; using medium`);
+    return 'medium';
+  }
+  return raw;
+}
+
 export function resolveProvider() {
   if (process.env.DEEPSEEK_API_KEY) {
     return {
@@ -195,16 +210,33 @@ export async function runTurn(opts) {
   // 回放历史：pi 0.73 没有 session.agent.appendMessage；上下文来自 SessionManager 的 entries，
   // 所以在 createAgentSession 之前把历史写进去，pi 启动时会自动 buildSessionContext。
   // 只回放对话文本不回放工具调用：文件已经在 cwd 里，重放工具调用只会让模型以为要再做一遍。
+  // assistant 必须补成 pi 的完整 AssistantMessage 形状（pi-ai/dist/types.d.ts L144）：session.prompt() 开头会拿
+  // "最后一条 assistant"做自动压缩检查（agent-session.js _findLastAssistantMessage → _checkCompaction → 
+  // calculateContextTokens(usage)），少 usage 就在第一次 LLM 调用前抛 "reading 'totalTokens'"——
+  // 表现为首轮正常、所有带历史的 follow-up 轮 0s 失败（e2e 3c 段只验证 user 消息入库立刻 stop，从未暴露）。
+  // usage 给零值：回放的是摘要文本不是真实响应，不该影响压缩判断。
   for (const h of history) {
     if (h.role === 'user') sessionManager.appendMessage({ role: 'user', content: h.content, timestamp: 0 });
-    else if (h.role === 'assistant') sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: h.content }], timestamp: 0 });
+    else if (h.role === 'assistant') {
+      sessionManager.appendMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: h.content }],
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: 'stop',
+        timestamp: 0,
+      });
+    }
   }
 
   const CUSTOM_TOOL_NAMES = ['report_plan', 'validate_app', 'finish_turn'];
   const { session } = await createAgentSession({
     cwd,
     model,
-    thinkingLevel: 'off',
+    // 不能是 'off'：pi-ai 对 deepseek 格式在 off 时发 thinking:{type:"disabled"}，模型就不返回 reasoning_content，
+    // thinking_delta 永远不会出现。'medium' 是 pi 的默认档；deepseek-v4 的 thinkingLevelMap 里 minimal/low/medium 为 null，
+    // clampThinkingLevel 会向上取到 high（见 pi-ai/dist/models.js getSupportedThinkingLevels）。
+    thinkingLevel: resolveThinkingLevel(),
     // pi 0.73 的字段名：initialActiveToolNames（不是 tools）。bash 必须显式排除——
     // 不能只靠 prompt 说"别用"：allowlist 是硬边界，prompt 是软约束。
     initialActiveToolNames: ['read', 'write', 'edit', ...CUSTOM_TOOL_NAMES],
@@ -225,7 +257,10 @@ export async function runTurn(opts) {
         emit({ type: 'tool_end', tool: ev.toolName, isError: !!ev.isError });
         break;
       case 'message_update':
+        // pi 的事件形状见 pi-ai/dist/types.d.ts 的 AssistantMessageEvent：text_delta / thinking_delta 都带 delta。
+        // thinking_delta 同样太碎不落库（routes 的 emit 只发不存），前端只做实时展示。
         if (ev.assistantMessageEvent.type === 'text_delta') emit({ type: 'text_delta', delta: ev.assistantMessageEvent.delta });
+        else if (ev.assistantMessageEvent.type === 'thinking_delta') emit({ type: 'thinking_delta', delta: ev.assistantMessageEvent.delta });
         break;
       case 'auto_retry_start':
         emit({ type: 'retry', attempt: ev.attempt, maxAttempts: ev.maxAttempts, error: ev.errorMessage });

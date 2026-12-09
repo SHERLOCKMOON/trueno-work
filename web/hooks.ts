@@ -10,10 +10,12 @@ export type Activity =
   | { kind: 'retry'; attempt: number; maxAttempts: number; error: string; at: number }
   | { kind: 'error'; message: string; at: number };
 
-/** 当前这一轮的实时状态（活动卡 + 流式文本），完成后折叠成一条 assistant 消息。 */
+/** 当前这一轮的实时状态（活动卡 + 思考流 + 回复流），完成后折叠成一条 assistant 消息。 */
 export type LiveTurn = {
   startedAt: number;
   activities: Activity[];
+  /** 模型推理（DeepSeek reasoning_content）的实时拼接；不落库，刷新后消失。 */
+  thinking: string;
   text: string;
   done: boolean;
 };
@@ -55,7 +57,7 @@ export function useProject(id: string | null) {
 
   const handleEvent = useCallback((ev: RunEvent) => {
     setLive((L) => {
-      const cur: LiveTurn = L ?? { startedAt: Date.now(), activities: [], text: '', done: false };
+      const cur: LiveTurn = L ?? { startedAt: Date.now(), activities: [], thinking: '', text: '', done: false };
       const push = (a: Activity) => ({ ...cur, activities: [...cur.activities, a] });
       switch (ev.type) {
         case 'plan':
@@ -73,6 +75,8 @@ export function useProject(id: string | null) {
           });
           return { ...cur, activities: next };
         }
+        case 'thinking_delta':
+          return { ...cur, thinking: cur.thinking + ev.delta };
         case 'text_delta':
           return { ...cur, text: cur.text + ev.delta };
         case 'validate':
@@ -98,7 +102,7 @@ export function useProject(id: string | null) {
     const ac = new AbortController();
     abortRef.current = ac;
     setProject((p) => (p ? { ...p, status: 'running' } : p));
-    setLive({ startedAt: Date.now(), activities: [], text: '', done: false });
+    setLive({ startedAt: Date.now(), activities: [], thinking: '', text: '', done: false });
     setMessages((m) => [...m, { role: 'user', kind: 'text', content: { text: prompt }, created_at: Date.now() }]);
     try {
       await runStream(id, prompt, handleEvent, ac.signal);

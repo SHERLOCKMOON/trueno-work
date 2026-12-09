@@ -105,11 +105,11 @@ router.post('/projects/:id/run', async (req, res) => {
   const send = (obj) => { res.write(`data: ${JSON.stringify(obj)}\n\n`); };
   send({ type: 'start', projectId: p.id });
 
-  // 持久化每个事件（活动卡回放用），但 text_delta 太碎，只发不落库。
+  // 持久化每个事件（活动卡回放用），但 text_delta / thinking_delta 太碎，只发不落库。
   // emit 被 pi 的 subscribe 回调同步调用，不能 await：落库失败只能 catch（否则 unhandled rejection 会炸进程）。
   const emit = (ev) => {
     send(ev);
-    if (ev.type === 'text_delta' || ev.type === 'tool_start') return;
+    if (ev.type === 'text_delta' || ev.type === 'thinking_delta' || ev.type === 'tool_start') return;
     if (ev.type === 'done') return;
     db.addMessage({ projectId: p.id, role: 'event', kind: ev.type, content: ev }).catch((e) => console.error('[atoms] persist event failed', e.message));
   };
@@ -119,10 +119,18 @@ router.post('/projects/:id/run', async (req, res) => {
     const cur = await db.getVersion(p.id, p.current_version);
     if (cur) seedWorkspace(cwd, cur.files);
   }
+  // 回放给模型的历史。assistant 消息在 DB 里是 kind:'version'、content:{version,summary,validation}——
+  // 之前这里的 filter 只认 kind:'text'，而没有任何代码写 'text' 的 assistant，等于 assistant 历史**一条都没回放过**：
+  // 多轮一直跑在"只有用户消息"的残缺上下文上，模型看不到自己上一轮做了什么。
+  // 现在把 version 的 summary 当作 assistant 文本回放；kernel 那边会把它们补成 pi 的完整 AssistantMessage 形状
+  // （缺 usage 会在 session.prompt() 的压缩检查里 0s 崩——A/B 实证：user-only 16s 正常，加一条 assistant 15ms 崩）。
   const history = (await db.listMessages(p.id))
-    .filter((m) => m.role === 'user' || (m.role === 'assistant' && m.kind === 'text'))
-    .map((m) => ({ role: m.role, content: m.content?.text || '' }))
-    .filter((m) => m.content);
+    .map((m) => {
+      if (m.role === 'user') return { role: 'user', content: m.content?.text || '' };
+      if (m.role === 'assistant' && m.kind === 'version') return { role: 'assistant', content: m.content?.summary || '' };
+      return null;
+    })
+    .filter((m) => m && m.content);
 
   try {
     const result = await runTurn({

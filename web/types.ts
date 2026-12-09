@@ -41,6 +41,7 @@ export type RunEvent =
   | { type: 'tool_start'; tool: string; args: Record<string, unknown> }
   | { type: 'tool_end'; tool: string; isError?: boolean }
   | { type: 'text_delta'; delta: string }
+  | { type: 'thinking_delta'; delta: string }
   | { type: 'validate'; validation: Validation }
   | { type: 'retry'; attempt: number; maxAttempts: number; error: string }
   | { type: 'version'; version: number; summary: string; validation: Validation; durationMs: number; model: string }
