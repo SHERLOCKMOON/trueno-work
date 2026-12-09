@@ -4,7 +4,7 @@
 > `index.html / styles.css / app.js`，右侧实时预览、可回溯版本、一键发布公开链接。
 > 生成的小应用有真实的持久化（localStorage 桥接到服务端 SQLite），刷新 / 换设备不丢数据。
 
-- 公开 Demo：（部署后填 `http://<server-ip>:8787`）
+- 公开 Demo：部署后填 `http://<server-ip>:8787`（未部署前请按第 1 节本机运行；`docker-compose.local.yml` 可起一个 `:8788` 验收实例）
 - 仓库：`trueno_work/`（本目录）
 
 ---
@@ -53,10 +53,13 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down -v        
 ```bash
 npm run check                 # 语法/非 ASCII 扫描 + 工具白名单闸门（check-tools：pi 暴露给模型的工具集必须 == AGENT_TOOLS）
 npm start &                  # 另开终端，服务在 8787
-npm run e2e                  # 64 项检查：首页→生成→预览/代码/素材切换→KV 桥→可视化选取→发布→回放→多轮(思考流/Markdown/架构卡)→清理，末尾断言运行中服务实际暴露的工具集 == 白名单
+npm run e2e                  # 84 项检查：首页→生成→预览/代码/素材切换→KV 桥→可视化选取(含设计师归属)→发布→回放→多轮(思考流/Markdown/架构卡)→门卫→清理，末尾断言运行中服务实际暴露的工具集 == 白名单
 npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成品上迭代出 v2→DELETE 清磁盘
+npm run probe:tools          # 29 项：边界的能力证据（点名 bash / 无关键词诱饵 / 干净需求→pi 会话实际工具集 == 白名单）
+npm run probe:gate           # 19 项：意图门卫 API（分类 / 拦截 / 不产生版本 / 落库 / 设计模式归属不绕过门卫）
+npm run probe:intent         # 20 项：分类器单测（含糊 / 越界 / 注入 / 合理请求 / 出错按 unclear）
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 6 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，否则报错
+node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 7 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
 ```
 
 ## 2. 它能做什么（已验证的能力）
@@ -64,6 +67,8 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 能力 | 说明 | 怎么验证的 |
 |---|---|---|
 | 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–25s（含思考过程） | e2e「version appears after run」 |
+| 意图门卫 | 每条消息先分类 `build / edit / question / unclear / off_scope`：只有前两种进 agent；含糊的回一句"想改哪里"，越界的（讲笑话 / 装依赖 / 起服务器）回一句"平台只做什么"、不动 agent、不产生版本；分类器出错或超时按 `unclear` 处理（宁可多问一句，不误操作）。回复带「没动手 · 原因」标签，刷新后还在 | `probe:intent` 20/20（分类器）· `probe:gate` 19/19（API：拦截不产生版本 / 落库顺序 / 设计模式不绕过门卫）· `probe:tools` 29/29（边界的能力证据）· e2e「off-scope prompt gets a guarded reply」等 8 项 |
+| 角色呈现 | 同一个 agent 按"此刻在做什么"归属到五个角色：产品经理（需求 / 计划）· 架构师（文件结构）· 工程师（写码）· 质检（校验，粉色）· 设计师（在预览里点选元素后的视觉打磨轮，橙色）。归属由服务端判定并随消息落库，刷新后回放一致 | e2e「pick-prefixed turn attributes file tools to 设计师 (live)」+「intent event persisted with mode=design」；`shoot-docs` 2d 段断言页面出现设计师卡 |
 | 过程可见 | 左侧对话流实时显示 agent 的**思考过程**（流式、完成后折叠可回看）、每个工具调用（文件名 / 行数 / 校验结果）、耗时；agent 回复按 **Markdown** 渲染；架构报告默认展开，一键「调整架构」把要点带回输入框 | e2e「thinking text rendered」+「markdown rendered」+「调整架构 prefills」 |
 | 实时预览 | 生成完右侧 iframe 立即可用；预览 / 代码 / 素材三视图见下行 | e2e「preview iframe loads」 |
 | 工作台三视图 | 右栏 **预览 / 代码 / 素材** 切换（对标 Atoms Preview / Code / Assets，视图选择记在 sessionStorage）：预览带「桌面 / 手机」宽度切换（390px）；代码是版本快照的只读源码（文件 tab + 行号 + 复制）；素材列出 agent 写的 `assets/*.svg`，点开看原图 | e2e 视图切换 6 项 + 「桌面 / 手机」3 项 + 刷新后视图记忆 1 项（含 iframe 不塌陷的真实尺寸守卫）；素材全链路见下行 |
@@ -75,7 +80,7 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
 | 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
 | 产物设计规范 | 系统提示里 6 条可执行规则（底色 / 字体栈 / 白卡 / 单一强调色 / hover+active+空状态+过渡 / 禁 emoji 图标+`alert()`），A/B 同一 prompt 各 2 次：旧提示 5/9、4–6 波动 → 新提示 8/9、8–8 稳定 | 见 §4 两条取舍的数字 |
-| 安全边界 | agent 的工具集是硬白名单 `read / write / edit` + 三个自定义工具，**不含 bash**（`createAgentSession({ tools })`）；这道边界曾经失效过——传了 pi SDK 不认的参数名 `allowedToolNames`，被静默丢弃，e2e 全绿但 agent 实际有 bash——现在有三道检查：`npm run check`（进程内断言 registry == 白名单）、`/api/health` 暴露运行中进程实际交给模型的工具集、e2e 末尾断言它 == 白名单。生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | `npm run check` + e2e「live server exposes exactly the agent tool allowlist (no bash)」+「source verified」 |
+| 安全边界 | agent 的工具集是硬白名单 `read / write / edit` + 三个自定义工具，**不含 bash**（`createAgentSession({ tools })`）；这道边界曾经失效过——传了 pi SDK 不认的参数名 `allowedToolNames`，被静默丢弃，e2e 全绿但 agent 实际有 bash——现在的检查分两层：**声明层** `npm run check`（进程内断言 registry == 白名单）+ e2e 末尾断言 `/api/health` 报的工具集 == 白名单；**能力层** `npm run probe:tools`：真发请求，断言越界的零工具调用、干净的需求放行后 pi 会话**实际暴露**的工具集 == 白名单（health 的 `tools` 只是"上次暴露了什么"的声明，新起服务上是 `null`，不能当能力证据）。意图门卫是额外一层（省 token、防误操作），不是边界本身。生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | `npm run check` + `probe:tools` 29/29 + e2e「live server exposes exactly the agent tool allowlist (no bash)」+「source verified」 |
 | 无登录 | 单机单用户模型，注册即用，零账号 | — |
 
 ## 3. 架构
@@ -145,17 +150,22 @@ scripts/
   check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
   check-tools.mjs    工具白名单闸门：用自己的 createAgentSession 实例断言 pi 暴露的 registry/active == AGENT_TOOLS、无 shell 工具；--live 再断言运行中服务 /api/health 的 toolsOk
   key-leak-scan.mjs  推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-  e2e-browser.mjs    无头 Chrome CDP 验收（64 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
+  e2e-browser.mjs    无头 Chrome CDP 验收（84 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
+  probe-intent.mjs    意图分类器探针（20 项）：规则层 + 模型层 + 出错按 unclear
+  probe-gate-api.mjs  意图门卫 API 探针（19 项）：拦截 / 放行 / 落库顺序 / 设计模式归属不绕过门卫
+  probe-tools.mjs     工具边界的能力探针（29 项）：点名 bash / 无关键词诱饵 / 干净需求 → pi 会话实际工具集 == 白名单
+  shoot-docs.mjs      笔试文档截图（7 张）：真跑 agent，建临时项目，结束时删
   build.mjs          vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
   deploy.mjs         本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
   deploy-remote.sh   远端侧：探 docker → compose 或裸 node，原子换目录，等 health
-Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像构建未实测，--no-docker 是兜底）
+Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 叠加层起本机验收实例（:8788，数据卷 ./data-local-deploy，镜像构建已在 Docker Desktop 实测）
 .env.example
 ```
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 64/64（2026-12-09 21:35 一轮全过，含末尾的「运行中服务实际工具集 == 白名单」断言；`npm run check` 的白名单闸门通过）。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 84/84（2026-12-09 22:40 一轮全过，含门卫 8 项、设计师归属 2 项、末尾的「运行中服务实际工具集 == 白名单」断言；`npm run check` 的白名单闸门通过）。
+**意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20 · `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见笔试文档 §4.2 / §4.3。
 **工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在笔试文档 §4.3「踩过的坑」。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
@@ -180,7 +190,7 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 1. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
 2. **回放的历史只有改动摘要，不是完整回答**（DB 没存 assistant 完整文本）；且回放的 `usage` 是零值 → `shouldCompact(0,…)` 恒 false，**长对话不会自动压缩**，最终撞上下文窗口。改法：`finish_turn` 落库时存完整文本 + `runTurn` 带出真实 usage。
 3. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
-4. **"可视化选取 → agent 真按选中元素改出新版本"没有自动化覆盖**：e2e 的 pick 段只验到 user 消息入库就停（有意为之，不浪费一轮生成）。
+4. **"可视化选取 → agent 真按选中元素改出新版本"没有端到端覆盖**：e2e 的 pick 段已验到「这一轮的工具卡归设计师」+ `intent.mode=design` 落库（`75a6d16`），但在首个工具卡出现后就停掉（有意为之，不浪费一轮生成）——"agent 真的只改了选中元素、产出新版本"这一步只有 `shoot-docs` 2d 段的真实轮次作旁证，没有断言。
 5. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
 6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
 7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
