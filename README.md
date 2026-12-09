@@ -36,6 +36,18 @@ node scripts/deploy.mjs root@<公网IP> --no-docker  # 兜底：宿主机 npm ci
 公网不通而远端 localhost 通 → 去阿里云控制台「防火墙」放行 TCP 8787（轻量服务器默认只开 22/80/443）。
 细节见 `scripts/deploy.mjs` / `scripts/deploy-remote.sh` 头部注释。
 
+**本机先验一遍 Docker 镜像（不用服务器）**：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build   # http://localhost:8788
+docker compose -f docker-compose.yml -f docker-compose.local.yml down -v          # 收尾
+```
+
+`docker-compose.local.yml` 只覆盖两处：端口 `8788`（不撞本机开发实例）和数据目录 `./data-local-deploy`（不碰 `data/` 里的真实项目）。
+这是和服务器上**同一个 Dockerfile、同一个镜像**，所以镜像能不能 build、容器里的 node 用户能不能写挂载卷、重启后数据在不在，都能在本机先验。
+验收时可以给脚本指端口和工作目录（两个变量都跟上 server 的）：`BASE_URL=http://127.0.0.1:8788 ATOMS_WORK_DIR=./data-local-deploy/work npm run e2e:showcase` → 31/31。
+2026-12-09 本机 Docker Desktop 28.0.1 实测：首次构建约 3.5 分钟（拉 `node:22-bookworm-slim` + `npm ci` + vite build），镜像 761 MB，容器 2s 内 health、Docker 自身 HEALTHCHECK `healthy`，`docker restart` 后项目与版本仍在（数据在挂载卷上）。容器内跑一轮真实生成 14.0s：工具集 == 白名单、无 bash、`assets/empty.svg` 进版本、发布页 svg 内联为 data URI。
+
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
 ```bash
@@ -172,7 +184,7 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 5. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
 6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
 7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
-8. `Dockerfile` 在本机没有 Docker，**镜像构建未实测**（`2265f1e` 只验证了 `npm run build` 裸跑通过）。
+8. `Dockerfile` 镜像构建已在本机 Docker Desktop 实测通过（见 §1「本机先验一遍 Docker 镜像」）；**没验的是 `scripts/deploy.mjs` → `deploy-remote.sh` 这条 ssh 远端链路本身**——它要在 Linux 服务器上才会真正跑（本机 sshd 是 Windows 的，`bash /opt/atoms/...` 和 `pkill` 语义都不同，拿它预演会验出一堆假问题）。
 9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。该做的是生成/迭代完成时服务端用 headless Chrome 截一张 PNG 存起来，列表只发 `<img>`；没做的原因是 headless Chrome 要进 Docker 镜像（体积 + 镜像内中文字体），`8787` 这台裸机部署先绕开。
 10. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
 11. **历史项目的消息流里留有修复前的 `bash` 事件**：工具白名单失效期间（见 §2「安全边界」），agent 在 2 个用户项目里成功执行过 3 次 bash。修的是边界，**没动用户数据**——这些事件在回放里仍能看到（显示为 `bash` 工具调用），是一段真实发生过的历史。要清的话是一条 SQL，但那会让回放和事实不一致。

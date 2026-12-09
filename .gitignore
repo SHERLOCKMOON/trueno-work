@@ -8,6 +8,8 @@ web/dist/
 
 # runtime data (never commit)
 data/
+# 本机 docker 验收实例的数据目录（docker-compose.local.yml），同上
+data-local-deploy/
 *.db
 *.db-*
 *.sqlite

@@ -2,15 +2,16 @@
 import { Router } from 'express';
 import path from 'node:path';
 import { rmSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const WORK_DIR = process.env.ATOMS_WORK_DIR || path.join(__dirname, '..', 'data', 'work');
+// 工作区跟着数据库所在目录走（db.mjs 是数据目录的唯一真相：读 ATOMS_DATA_DIR / ATOMS_DB_PATH）。
+// 之前这里自己算 __dirname/../data/work，和 DATA_DIR 是两份独立决定——部署时只改 ATOMS_DATA_DIR，
+// SQLite 挪走了而 agent 的临时文件还留在旧目录，不在同一份备份 / 配额里。容器里两者碰巧重合，纯靠目录布局。
+export const WORK_DIR = process.env.ATOMS_WORK_DIR || path.join(path.dirname(db.DB_PATH), 'work');
 const BOOTSTRAP = renderBootstrap();
 
 export const router = Router();

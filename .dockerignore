@@ -9,3 +9,5 @@ data/
 .piw/
 .tmp-esbuild/
 *.log
+# 本机 docker 验收实例的数据目录（docker-compose.local.yml 挂载用），不能进构建上下文
+data-local-deploy/

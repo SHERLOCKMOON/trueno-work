@@ -1,0 +1,11 @@
+# 本机验收专用：不改 docker-compose.yml（那是服务器的真相），只覆盖端口和数据目录，
+# 让容器实例与开发实例（:8787，data/atoms.db 里有用户项目）并存、互不触碰。
+# ports / volumes 在 compose 里是列表合并（追加），必须用 !override 整体替换，否则 8787 会和开发实例撞。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+# 收尾：docker compose -f docker-compose.yml -f docker-compose.local.yml down -v
+services:
+  atoms:
+    ports: !override
+      - "8788:8787"
+    volumes: !override
+      - ./data-local-deploy:/app/data
