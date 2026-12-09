@@ -79,7 +79,9 @@ export function ProjectList({ onOpen }: Props) {
           autoFocus
         />
         <div className="new-app-foot">
-          <button type="submit" className="btn-primary" disabled={!prompt.trim() || busy}>{busy ? '生成中…约 20 秒' : '开始生成'}</button>
+        {/* 不在按钮上写时长：这里的 busy 只覆盖"建项目"那几十毫秒（接口一返回就跳进工作台，真正的生成在那里跑）。
+            之前写「约 20 秒」而实测首轮 53s——用户拿着这个数去等，等到的结论是"卡了"。耗时预期放在 README / 文档里如实写。 */}
+          <button type="submit" className="btn-primary" disabled={!prompt.trim() || busy}>{busy ? '正在打开…' : '开始生成'}</button>
         </div>
         {err && <p className="err">{err}</p>}
       </form>

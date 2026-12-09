@@ -25,6 +25,7 @@
     "e2e:theme": "node scripts/e2e-theme.mjs",
     "e2e:credit": "node scripts/e2e-credit.mjs",
     "e2e:edit": "node scripts/e2e-edit-turn.mjs",
+    "probe:export": "node scripts/probe-export.mjs",
     "probe:publish": "node scripts/probe-publish.mjs"
   },
   "dependencies": {
