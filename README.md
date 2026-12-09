@@ -6,6 +6,7 @@
 
 - 公开 Demo：部署后填 `http://<server-ip>:8787`（未部署前请按第 1 节本机运行；`docker-compose.local.yml` 可起一个 `:8788` 验收实例）
 - 仓库：`trueno_work/`（本目录）
+- 架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（系统怎么工作、为什么这样设计）；对标底稿：[docs/BENCHMARK.md](docs/BENCHMARK.md)
 
 ---
 
@@ -75,7 +76,7 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | SVG 素材链路 | agent 用 `write` 画 `assets/x.svg` → 进版本快照 → 下一轮 seed 回工作区（agent 能看到并改）→ 预览与发布页内联为 data URI，产物仍是单文档零外链 | 真实两轮：第一轮写 `sun.svg`，第二轮 agent `read` 到它后改画 `moon.svg`，两轮 28s；`scripts/shoot-docs.mjs` 的 2c 段断言数据层有 svg 且素材视图出卡片 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
-| 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复本身产生新版本，历史不丢） | API |
+| 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复只移动当前指针并把文件写回工作区，不新建版本；旧版本行从不删除，历史不丢） | API |
 | 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
 | 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器 | e2e「public page reachable」 |
 | 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
@@ -128,7 +129,8 @@ Express 5 (单进程)  ── 静态托管 web/dist
   真要上线加一层 session cookie + `projects.owner` 即可，API 形状不变。
 - **不给 agent bash。** bash 是最大安全缺口，而且生成静态页不需要它。`validate_app` 作为自定义工具替代
   "跑一下看看"的反馈回路。
-- **恢复版本 = 新版本。** 版本不可变，`restore` 把旧文件写成新版本，历史完整可回溯。
+- **恢复版本不新建版本。** 版本不可变，`restore` 只把当前指针移到旧版并把文件写回工作区；下一轮对话才产生新版本。
+  若恢复本身也建版本，列表里会多出一份与旧版逐字节相同的快照。旧版本行从不删除，历史完整可回溯。
 - **产物有一套设计规范，平台壳不跟它同色。** `kernel.mjs` 系统提示里把"visually polished"这句空话换成了具体值
   （底色 `#f6f7fb` + 一处 radial 柔光、`system-ui` 字体栈不加载 web 字体、12px 白卡、单一强调色、禁 `alert()`/emoji 图标）。
   这些值不是我定的，是统计了 9 个真实产物发现模型**已经自发收敛**到这套（7/9 用同一个底色套路、靛蓝 `#4f46e5` 出现 10 次），
