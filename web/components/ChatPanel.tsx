@@ -1,10 +1,19 @@
 // web/components/ChatPanel.tsx — 左栏：消息流（用户气泡 / assistant 版本卡 / 回放的活动卡）+ 输入框。
 import { useEffect, useRef, useState } from 'react';
-import type { Message } from '../types';
+import type { Message, Intent, TurnMode } from '../types';
 import type { LiveTurn } from '../hooks';
 import { ActivityCard } from './ActivityCard';
 import { Markdown } from './Markdown';
 import type { PickedElement } from './PreviewPane';
+
+/** 门卫判定 → 用户看得懂的短标签。措辞是产品文案：说"没动手"而不是"拒绝"，说"不清楚"而不是"非法"。 */
+const INTENT_LABEL: Record<Intent, string> = {
+  build: '开始搭建',
+  edit: '开始修改',
+  question: '只回答，没改代码',
+  unclear: '没听明白要做什么',
+  off_scope: '超出平台范围',
+};
 
 type Props = {
   projectName: string;
@@ -87,14 +96,21 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
     });
   };
 
-  // 把 DB 消息渲染成列表；连续 event 消息合并为一张活动卡组（回放）
+  // 把 DB 消息渲染成列表；连续 event 消息合并为一张活动卡组（回放）。
+  // intent 事件也落库（为了回放时恢复本轮的 mode），但它自己不渲染——所以这里按组扫一遍：
+  // 遇到 intent 记下 mode，后面的工具卡就带上它（设计模式的卡刷新后仍显示"设计师"）。
   const rows: React.ReactNode[] = [];
   let group: Message[] = [];
   const flushGroup = (key: string) => {
     if (!group.length) return;
+    let mode: TurnMode | undefined;
+    const tagged = group.map((m) => {
+      if (m.role === 'event' && m.kind === 'intent') mode = (m.content as { mode?: TurnMode }).mode;
+      return { m, mode };
+    });
     rows.push(
       <div key={key} className="activity-group">
-        {group.map((m, i) => (m.role === 'event' ? <ActivityCard key={i} a={toActivity(m)} onAdjust={running ? undefined : adjustPlan} /> : null))}
+        {tagged.map(({ m, mode: mm }, i) => (m.role === 'event' ? <ActivityCard key={i} a={toActivity(m, mm)} onAdjust={running ? undefined : adjustPlan} /> : null))}
       </div>,
     );
     group = [];
@@ -114,7 +130,9 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
         </div>,
       );
     } else if (m.kind === 'text' && m.content.text) {
-      rows.push(<div key={`a${i}`} className="bubble assistant"><div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
+      // guarded = 门卫拦下（没跑 agent）。用一个"没动手"的小标签解释：否则用户以为 AI 只是懒得改。
+      const tag = m.content.guarded ? <span className="guard-tag">没动手 · {INTENT_LABEL[m.content.intent ?? 'unclear']}</span> : null;
+      rows.push(<div key={`a${i}`} className={`bubble assistant${m.content.guarded ? ' guarded' : ''}`} data-intent={m.content.intent}>{tag}<div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
     }
   });
   flushGroup('g-end');
@@ -178,7 +196,12 @@ function LiveView({ live, onAdjust }: { live: LiveTurn; onAdjust?: (title: strin
     <div className="live-turn">
       {live.thinking && <ThinkingBlock live={live} />}
       {live.activities.map((a, i) => <ActivityCard key={i} a={a} onAdjust={onAdjust} />)}
-      {live.text && <div className="bubble assistant streaming"><div className="bubble-text"><Markdown text={live.text} /></div></div>}
+      {live.text && (
+        <div className={`bubble assistant streaming${live.guarded ? ' guarded' : ''}`} data-intent={live.intent}>
+          {live.guarded && <span className="guard-tag">没动手 · {INTENT_LABEL[live.intent ?? 'unclear']}</span>}
+          <div className="bubble-text"><Markdown text={live.text} /></div>
+        </div>
+      )}
       {!live.done && !live.thinking && live.activities.every((a) => a.kind === 'tool' && a.status === 'running' || a.kind === 'plan') && (
         <div className="thinking"><span /><span /><span /></div>
       )}
@@ -212,15 +235,16 @@ function ThinkingBlock({ live }: { live: LiveTurn }) {
   );
 }
 
-function toActivity(m: Extract<Message, { role: 'event' }>): import('../hooks').Activity {
+function toActivity(m: Extract<Message, { role: 'event' }>, mode?: TurnMode): import('../hooks').Activity | null {
   const ev = m.content as unknown as Record<string, unknown>;
   const at = m.created_at;
   switch (ev.type) {
     case 'plan': return { kind: 'plan', stage: ev.stage as 'brief' | 'architecture', title: String(ev.title ?? ''), items: (ev.items as string[]) ?? [], at };
-    case 'tool_end': return { kind: 'tool', id: '', tool: String(ev.tool), args: {}, status: ev.isError ? 'error' : 'ok', at };
+    case 'tool_end': return { kind: 'tool', id: '', tool: String(ev.tool), args: {}, status: ev.isError ? 'error' : 'ok', at, mode };
     case 'validate': return { kind: 'validate', validation: ev.validation as never, at };
     case 'retry': return { kind: 'retry', attempt: Number(ev.attempt), maxAttempts: Number(ev.maxAttempts), error: String(ev.error ?? ''), at };
     case 'error': return { kind: 'error', message: String(ev.message ?? ''), at };
-    default: return { kind: 'error', message: '', at };
+    // intent 事件只为回放 mode 而落库，不渲染；其余未知类型（将来 server 新加的事件）也不该变成一张空白"错误"卡。
+    default: return null;
   }
 }

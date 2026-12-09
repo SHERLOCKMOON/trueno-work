@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { router, publicRouter } from './routes.mjs';
 import { seedIfNeeded } from './seed.mjs';
+import { resetStaleRunning } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -31,6 +32,7 @@ app.use((err, _req, res, _next) => {
 });
 
 await seedIfNeeded();
+await resetStaleRunning();
 app.listen(PORT, () => {
   console.log(`[atoms] listening on http://localhost:${PORT}  (provider: ${process.env.DEEPSEEK_API_KEY ? 'deepseek' : 'gateway'})`);
 });

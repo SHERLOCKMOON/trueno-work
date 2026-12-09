@@ -85,6 +85,12 @@ export async function setProjectStatus(id, status) {
   db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), id);
 }
 
+// 进程内的 running 锁不持久：server 重启/崩溃时在跑的项目会在 DB 里永远留一个 running，
+// 表现为"按钮一直显示运行中、再发消息 409"。启动时统一归零——没有任何一轮能活过进程。
+export async function resetStaleRunning() {
+  return db.prepare("UPDATE projects SET status = 'idle' WHERE status = 'running'").run();
+}
+
 export async function setProjectName(id, name) {
   db.prepare('UPDATE projects SET name = ?, updated_at = ? WHERE id = ?').run(name, now(), id);
 }

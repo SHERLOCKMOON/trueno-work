@@ -15,6 +15,9 @@
     "check": "node scripts/check-syntax.mjs && node --no-warnings=ExperimentalWarning scripts/check-tools.mjs",
     "e2e": "node --no-warnings=ExperimentalWarning scripts/e2e-browser.mjs",
     "e2e:showcase": "node --no-warnings=ExperimentalWarning scripts/e2e-showcase.mjs",
+    "probe:intent": "node --no-warnings=ExperimentalWarning scripts/probe-intent.mjs",
+    "probe:gate": "node --no-warnings=ExperimentalWarning scripts/probe-gate-api.mjs",
+    "probe:tools": "node --no-warnings=ExperimentalWarning scripts/probe-tools.mjs",
     "scan:secrets": "node scripts/key-leak-scan.mjs"
   },
   "dependencies": {

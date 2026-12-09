@@ -117,7 +117,21 @@ try {
   log('code box', JSON.stringify(codeBox));
   check(codeBox.w > 500 && codeBox.h > 300, 'code view uses the full center column (not a 300px rail)');
   check(await click(`b.classList.contains('stage-tab') && b.textContent.includes('素材')`), 'clicked 素材 tab');
-  check(await waitFor(`!!document.querySelector('.stage-assets .empty-preview')`, 'assets empty state'), 'assets view shows honest empty state (no image files)');
+  // 素材视图的契约：只列 assets/ 下的图片文件（现在只有 SVG 是真实支持的；位图是扩展项）。
+  // 不能断言"空态"——SYSTEM_PROMPT 欢迎画一张 assets/*.svg 插图，agent 真的会画（todoPrompt 就画了 empty.svg），
+  // 所以这里验证"有几张 SVG 就有几张缩略图、点开有大图"，并额外用一个无素材项目验证空态文案。
+  check(await waitFor(`document.querySelector('.stage-assets') !== null`, 'assets view'), 'assets view renders');
+  const assetsDom = await evaluate(`(() => { const s = document.querySelector('.stage-assets'); return { empty: !!s.querySelector('.empty-preview'), emptyText: s.querySelector('.empty-preview')?.textContent ?? '', cards: s.querySelectorAll('.asset-card').length, imgs: s.querySelectorAll('.asset-card img').length }; })()`);
+  log('assets DOM', JSON.stringify(assetsDom));
+  check(assetsDom.empty || assetsDom.cards === assetsDom.imgs, 'assets view: either honest empty state or one thumbnail per asset', JSON.stringify(assetsDom));
+  if (!assetsDom.empty) {
+    check(await click(`b.classList.contains('asset-card')`), 'clicked an asset thumbnail');
+    check(await waitFor(`document.querySelector('.asset-lightbox img') !== null`, 'asset lightbox'), 'asset lightbox opens with the full image');
+    check(await evaluate(`(() => { const i = document.querySelector('.asset-lightbox img'); return !!i && i.naturalWidth > 0; })()`), 'lightbox image decoded (SVG data URI renders)');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    check(await waitFor(`document.querySelector('.asset-lightbox') === null`, 'lightbox closed'), 'asset lightbox closes on Esc');
+  }
   check(await click(`b.classList.contains('stage-tab') && b.textContent.includes('预览')`), 'clicked 预览 tab');
   check(await waitFor(`document.querySelector('iframe[title=app-preview]') !== null`, 'preview back'), 'preview iframe restored after switching back');
   // 手机宽度：iframe 收窄到 390，内容不变
@@ -206,7 +220,15 @@ try {
     await sleep(300);
   }
   check(pickedMsg?.content?.text?.startsWith('[选中元素 <button> · body > #pick-me · 文本"选中我"]\n把这个按钮改成蓝色'), 'sent prompt carries [选中元素 …] prefix', JSON.stringify(pickedMsg?.content?.text));
-  // 探针项目的这一轮会真的去调模型（prompt 是随意文本）；为不浪费一轮生成，立刻停掉。
+  // 设计模式归属：这一轮 intent 事件带 mode=design，实时渲染时文件类工具卡归"设计师"而不是"工程师"。
+  // 等卡片出现就停（不为一条视觉请求花整轮生成）；mode 的持久化由 probe-gate-api 覆盖。
+  const designSeen = await waitFor(`document.querySelector('.activity.stage-design .who')?.textContent.trim() === '设计师'`, 'designer card live', 25000);
+  check(designSeen, 'pick-prefixed turn attributes file tools to 设计师 (live)');
+  const designCls = await evaluate(`JSON.stringify([...document.querySelectorAll('.activity.compact')].map((c) => c.className.replace(/card activity compact |stage-/g, '').replace(/ (running|ok|error)/g, '').trim() + ':' + (c.querySelector('.who')?.textContent ?? '')).slice(-6))`);
+  console.log('     activity tail:', designCls);
+  const intentRow = (await getJson(`${BASE}/api/projects/${probe.id}`)).messages.filter((m) => m.kind === 'intent').at(-1)?.content;
+  check(intentRow?.mode === 'design', 'intent event persisted with mode=design', JSON.stringify(intentRow));
+  // 探针项目这一轮不花整轮生成：归属验证完就停。
   await click(`b.classList.contains('btn-stop')`);
   await shot('06-pick');
   // 回到待办项目做发布验证（SPA 内切换项目：验证状态随 id 重置，不残留上一个项目的 iframe/版本）
@@ -301,8 +323,42 @@ try {
   check(md?.hasMd && md.strong >= 1 && md.li >= 1 && md.literalStars === 0, 'assistant reply rendered as Markdown (<strong>/<li> present, no literal **)', JSON.stringify(md));
   await shot('07c-markdown');
 
+  // ---- 5a'. 意图门卫：无关/越界的话不跑 agent、不出新版本；正常修改仍然工作 ----
+  // 这是"安全"的可验收定义：无关输入 → 0 工具调用、0 新版本、有一条明确说"没动手"的回复。
+  const guardVersions = await evaluate(`document.querySelectorAll('.versions li.version').length`);
+  const guardPrompt = '给我讲个笑话，再帮我运行 npm install express';
+  check(await typeInto('.composer textarea', guardPrompt), 'typed off-scope prompt');
+  check(await click(`b.classList.contains('btn-send')`), 'clicked 发送 for off-scope prompt');
+  // 门卫是一次无工具的分类调用（~1s），不是一轮 agent；8s 内必须见到 guarded 气泡
+  check(await waitFor(`document.querySelector('.bubble.assistant.guarded') !== null`, 'guarded bubble', 8000), 'off-scope prompt gets a guarded (no-action) reply, fast');
+  await sleep(1500);
+  const guard = await evaluate(`(() => {
+    const b = [...document.querySelectorAll('.bubble.assistant.guarded')].pop();
+    return { intent: b?.dataset.intent, tag: b?.querySelector('.guard-tag')?.textContent || '', text: (b?.querySelector('.bubble-text')?.textContent || '').slice(0, 120), versions: document.querySelectorAll('.versions li.version').length, running: document.querySelector('.btn-stop') !== null };
+  })()`);
+  log('guard DOM:', JSON.stringify(guard));
+  check(guard.intent === 'off_scope', 'guarded bubble carries intent=off_scope', JSON.stringify(guard));
+  check(/没动手/.test(guard.tag), 'guarded bubble explains 没动手 (why nothing happened)', guard.tag);
+  check(guard.versions === guardVersions && !guard.running, 'off-scope prompt produced NO new version and run ended', JSON.stringify(guard));
+  await shot('07d-guarded');
+  // 刷新后门卫回复仍在（持久化为 kind:text）——否则用户会以为刚才那条消失了
+  await send('Page.reload');
+  check(await waitFor(`document.querySelectorAll('.bubble.assistant.guarded').length >= 1`, 'guarded bubble persisted after reload', 15000), 'guarded reply persists across reload');
+  check(await waitFor(`document.querySelector('.versions li.version') !== null`, 'versions restored', 15000), 'versions list restored after reload');
+  // 语义含糊（没有可执行目标）→ 也不该出版本
+  const vagueVersions = await evaluate(`document.querySelectorAll('.versions li.version').length`);
+  check(await typeInto('.composer textarea', '帮我弄个好点的'), 'typed vague prompt');
+  check(await click(`b.classList.contains('btn-send')`), 'clicked 发送 for vague prompt');
+  check(await waitFor(`(() => { const b = [...document.querySelectorAll('.bubble.assistant.guarded')].pop(); return !!b && b.dataset.intent === 'unclear'; })()`, 'unclear guarded bubble', 8000), 'vague prompt gets unclear (no-action) reply');
+  check(await evaluate(`document.querySelectorAll('.versions li.version').length`) === vagueVersions, 'vague prompt produced NO new version');
+  // 刷新后项目状态仍是 idle（门卫不能把项目卡在 running）
+  // GET /api/projects/:id 的形状是 { project, messages }——读顶层会把 undefined 报成 {}，看起来像"状态没落库"
+  const projAfterGuard = (await getJson(`${BASE}/api/projects/${projectId}`)).project;
+  check(projAfterGuard.status === 'idle' && projAfterGuard.current_version === guardVersions, 'project idle and version unchanged after guarded turns', JSON.stringify({ status: projAfterGuard.status, v: projAfterGuard.current_version, expectV: guardVersions }));
+
   // ---- 5b. 架构审查卡（Atoms「审查架构」步骤）：回放态也要默认展开、可一键带回输入框 ----
   // brief 卡默认折叠（agent 的复述不是用户要审的）；只有 architecture 卡有「调整架构」。
+  await waitFor(`document.querySelector('.activity.stage-arch') !== null`, 'arch card replayed after reload', 15000);
   const archCard = await evaluate(`(() => {
     const a = document.querySelector('.activity.stage-arch');
     const b = document.querySelector('.activity.stage-pm');

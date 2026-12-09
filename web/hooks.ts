@@ -1,11 +1,12 @@
 // web/hooks.ts — 工作台的状态中枢。所有 SSE 事件在这里归约成 UI 状态，组件只读。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, runStream } from './api';
-import type { Project, Message, Files, Validation, RunEvent } from './types';
+import type { Project, Message, Files, Validation, RunEvent, TurnMode } from './types';
 
 export type Activity =
   | { kind: 'plan'; stage: 'brief' | 'architecture'; title: string; items: string[]; at: number }
-  | { kind: 'tool'; id: string; tool: string; args: Record<string, unknown>; status: 'running' | 'ok' | 'error'; at: number }
+  // mode 挂在工具卡自身（而不是一个全局"当前模式"）：回放时每张卡自己知道归属，刷新后"设计师"卡不会变回"工程师"。
+  | { kind: 'tool'; id: string; tool: string; args: Record<string, unknown>; status: 'running' | 'ok' | 'error'; at: number; mode?: TurnMode }
   | { kind: 'validate'; validation: Validation; at: number }
   | { kind: 'retry'; attempt: number; maxAttempts: number; error: string; at: number }
   | { kind: 'error'; message: string; at: number };
@@ -18,6 +19,12 @@ export type LiveTurn = {
   thinking: string;
   text: string;
   done: boolean;
+  /** 门卫判定（有值时本轮要么没跑 agent，要么只答不改）；UI 据此显示"没动手"的说明。 */
+  intent?: import('./types').Intent;
+  /** true = 本轮被门卫拦下，没有执行任何工具。 */
+  guarded?: boolean;
+  /** 本轮工作模式（design = 点选元素后说话）；intent 事件先到，tool_start 时复制进工具卡。 */
+  mode?: TurnMode;
 };
 
 export function useProject(id: string | null) {
@@ -60,10 +67,17 @@ export function useProject(id: string | null) {
       const cur: LiveTurn = L ?? { startedAt: Date.now(), activities: [], thinking: '', text: '', done: false };
       const push = (a: Activity) => ({ ...cur, activities: [...cur.activities, a] });
       switch (ev.type) {
+        case 'intent':
+          return { ...cur, intent: ev.intent, mode: ev.mode };
+        case 'guarded':
+          // 门卫拦下：没有活动卡，文本直接进气泡；guarded 标记让气泡带"没动手"的样式。
+          return { ...cur, text: ev.text, intent: ev.intent, guarded: true };
+        case 'answered':
+          return { ...cur, text: cur.text + ev.text, intent: 'question' };
         case 'plan':
           return push({ kind: 'plan', stage: ev.stage, title: ev.title, items: ev.items, at: Date.now() });
         case 'tool_start': {
-          const a: Activity = { kind: 'tool', id: `${ev.tool}:${String((ev.args as { path?: string })?.path ?? '')}`, tool: ev.tool, args: ev.args, status: 'running', at: Date.now() };
+          const a: Activity = { kind: 'tool', id: `${ev.tool}:${String((ev.args as { path?: string })?.path ?? '')}`, tool: ev.tool, args: ev.args, status: 'running', at: Date.now(), mode: cur.mode };
           return { ...cur, activities: [...cur.activities, a] };
         }
         case 'tool_end': {

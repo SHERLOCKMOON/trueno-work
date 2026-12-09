@@ -4,6 +4,7 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
+import { classifyIntent, guardReply, answerQuestion, turnMode } from './intent.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
@@ -18,6 +19,13 @@ export const router = Router();
 
 // 每个项目同一时刻只跑一个生成任务；多余的 409。
 const running = new Set();
+
+/** 客户端断开时 abort 的信号——给门卫的无工具分类调用用（页面关了就别再烧 token）。 */
+function clientGone(res) {
+  const ac = new AbortController();
+  res.on('close', () => ac.abort());
+  return ac.signal;
+}
 
 router.get('/health', (_req, res) => {
   const exposed = exposedAgentTools();
@@ -160,9 +168,10 @@ router.post('/projects/:id/run', async (req, res) => {
   };
 
   const cwd = workDir(p.id);
+  let curFiles = {};
   if (p.current_version > 0) {
     const cur = await db.getVersion(p.id, p.current_version);
-    if (cur) seedWorkspace(cwd, cur.files);
+    if (cur) { seedWorkspace(cwd, cur.files); curFiles = cur.files; }
   }
   // 回放给模型的历史。assistant 消息在 DB 里是 kind:'version'、content:{version,summary,validation}——
   // 之前这里的 filter 只认 kind:'text'，而没有任何代码写 'text' 的 assistant，等于 assistant 历史**一条都没回放过**：
@@ -173,11 +182,46 @@ router.post('/projects/:id/run', async (req, res) => {
     .map((m) => {
       if (m.role === 'user') return { role: 'user', content: m.content?.text || '' };
       if (m.role === 'assistant' && m.kind === 'version') return { role: 'assistant', content: m.content?.summary || '' };
+      // 门卫/问答产生的 kind:'text' assistant 消息也回放（含被拦下的）：模型看到"上一轮我拒绝过"，
+      // 比只看到一条没人回应的越界请求更安全——后者像是在暗示它可以接。
+      if (m.role === 'assistant' && m.kind === 'text' && m.content?.text) return { role: 'assistant', content: m.content.text };
       return null;
     })
     .filter((m) => m && m.content);
 
+  // ---- 意图门卫：先判断该不该动手，再决定跑不跑 agent ----
+  // 为什么在 routes 层而不是 kernel：kernel 是"跑一轮"的纯机制，门卫是产品策略；策略会变，机制不该跟着改。
+  // 为什么放在历史回放之后：门卫只需要 prompt 和"有没有应用"，但 question 路线要带历史答；放一起少一次 DB 往返。
+  // 为什么整块在 try 里：三条路线都以 return 结束，必须和 agent 路线共用同一个 finally——
+  // 否则门卫拦截后 res.end()/running.delete 不会执行：流不关、项目永远卡在 running（探针实测抓到）。
   try {
+    const verdict = await classifyIntent(prompt, {
+      appName: p.name,
+      hasApp: p.current_version > 0,
+      // Express 5 的 req 上没有 signal（实测 undefined）；用连接关闭做取消信号。
+      signal: clientGone(res),
+    });
+    // intent 走 emit 落库（不是为了渲染——ChatPanel 的 toActivity 会跳过它——而是为了回放时能恢复 mode：
+    // 设计模式（点选元素后说话）的归属信号必须和工具事件存在一起，否则刷新后"设计师"卡会变回"工程师"）。
+    emit({ type: 'intent', intent: verdict.intent, reason: verdict.reason, source: verdict.source, mode: turnMode(prompt) });
+    if (verdict.intent === 'unclear' || verdict.intent === 'off_scope') {
+      const text = guardReply(verdict.intent, verdict.reason, { hasApp: p.current_version > 0 });
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: verdict.intent, guarded: true } });
+      send({ type: 'guarded', intent: verdict.intent, text });
+      send({ type: 'done', durationMs: 0 });
+      return;
+    }
+    if (verdict.intent === 'question') {
+      try {
+        const text = await answerQuestion(prompt, curFiles, history);
+        await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: 'question' } });
+        send({ type: 'answered', text });
+      } catch (e) {
+        send({ type: 'error', message: `回答失败：${e?.message || e}` });
+      }
+      send({ type: 'done', durationMs: 0 });
+      return;
+    }
     const result = await runTurn({
       projectId: p.id,
       cwd,

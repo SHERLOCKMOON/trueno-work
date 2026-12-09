@@ -129,6 +129,25 @@ try {
   await ev(`(() => { const b = [...document.querySelectorAll('.stage-tab')].find((x) => x.textContent.trim().startsWith('预览')); b && b.click(); })()`);
   await sleep(800);
 
+  // ---------- 2d. 设计模式：点选元素后说话 → 这轮的文件工具卡归"设计师" ----------
+  // 前缀就是 ChatPanel.pickContext 拼出来的那一行（server 的 turnMode 按它判定 mode=design）。
+  // 这里不模拟点 iframe：点选链路已由 e2e 覆盖，截图只需要"这种轮次长什么样"是真的——
+  // 它由真实的 server 判定、真实的 pi 会话、真实的落库回放渲染出来，没有一处是手摆的 DOM。
+  console.log('2d. designer mode → roles screenshot');
+  await ev(`(() => { const t = document.querySelector('.composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, ${JSON.stringify('[选中元素 <h1> · index.html > main > h1 · 文本"番茄钟"]\n标题太素了：字重加到 800，下面加一行 14px 的灰色说明文字。只改这里。')}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await sleep(200);
+  await ev(`document.querySelector('.btn-send').click()`);
+  const t3 = Date.now();
+  while (Date.now() - t3 < 180000) { if (!(await ev(`!!document.querySelector('.btn-stop')`))) break; await sleep(500); }
+  await sleep(1500);
+  // 截图前先验证"设计师"真的出现了，否则这张图名不副实（mode 没生效 / 回放没恢复）。
+  const rolesSeen = await ev(`[...new Set([...document.querySelectorAll('.activity .who')].map((e) => e.textContent.trim()))].join(',')`);
+  console.log('  roles on screen:', rolesSeen, 'in', ((Date.now() - t3) / 1000).toFixed(1) + 's');
+  if (!rolesSeen.includes('设计师')) throw new Error('no 设计师 card after a pick-prefixed turn — mode attribution is not working; screenshot would misrepresent the feature');
+  await ev(`document.querySelector('.chat-list')?.scrollTo(0, document.querySelector('.chat-list')?.scrollHeight)`);
+  await sleep(500);
+  await shot('07-workbench-designer.png');
+
   // ---------- 3. 发布 → 公开页 ----------
   console.log('3. publish → /view');
   const pub = await j(`/api/projects/${pid}/publish`, { method: 'POST' });

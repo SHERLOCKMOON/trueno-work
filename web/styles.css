@@ -11,7 +11,10 @@
   --pm: #7048e8;
   --arch: #1971c2;
   --eng: #2f9e44;
-  --qa: #e8590c;
+  /* 质检以前 = accent（和主按钮同色）：活动卡里"质检"和品牌色混在一起分不出来。粉色是研究里 WCAG 实测可读的角色色。 */
+  --qa: #db2777;
+  /* 设计师用品牌橙：视觉打磨就是这个产品自己的事情，让"美"和品牌同色。 */
+  --design: var(--accent);
   --bad: #c92a2a;
   --warn: #e67700;
   --ok: #2f9e44;
@@ -126,6 +129,10 @@ a { color: var(--arch); text-decoration: none; }
 .bubble.version.has-errors .tag { background: var(--bad); }
 .inline-errors { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--bad); }
 .bubble.streaming .bubble-text::after { content: '▍'; color: var(--accent); animation: blink 1s steps(2) infinite; }
+/* 门卫拦下（没跑 agent）：暖灰底 + 虚线边，和"生成了新版本"的绿卡、"出错了"的红卡区分开——它是"什么都没发生"。 */
+.bubble.assistant.guarded { background: var(--panel); border: 1px dashed var(--ink-3); }
+.guard-tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--ink-2); background: rgba(0,0,0,.06); border-radius: 4px; padding: 1px 7px; margin-bottom: 6px; }
+.bubble.guarded[data-intent="off_scope"] .guard-tag { color: var(--bad); background: #fff3f3; }
 @keyframes blink { to { opacity: 0; } }
 .composer { border-top: 1px solid var(--line); padding: 10px; display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .composer textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; outline: 0; background: var(--bg); font-size: 13px; }
@@ -189,6 +196,7 @@ a { color: var(--arch); text-decoration: none; }
 .stage-arch .who { background: var(--arch); }
 .stage-eng .who { background: var(--eng); }
 .stage-qa .who { background: var(--qa); }
+.stage-design .who { background: var(--design); }
 .what { color: var(--ink-2); }
 .activity-head .title { flex: 1; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chev { color: var(--ink-3); }

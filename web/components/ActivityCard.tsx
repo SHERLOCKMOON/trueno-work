@@ -1,37 +1,67 @@
 // web/components/ActivityCard.tsx — 活动卡：把 pi 的工具调用渲染成「谁在做什么」。
-// 设计目标：一眼看出阶段（PM→架构→工程→QA），细节可展开，不抢注意力。
+// 设计目标：一眼看出阶段（产品经理→架构师→[设计师]→工程师→质检），细节可展开，不抢注意力。
+//
+// 为什么是"角色表 + 一张映射"而不是每个 if 里写字符串：角色名/颜色/口吻只在 ROLES 定义一次，
+// validate 卡以前自己硬编码了一份 "QA"/"stage-qa"——改角色要改两处就是 bug 的温床。
+// 为什么设计师是按"模式"而不是按工具归属：同一个 edit 工具，用户点选元素后改的是**视觉**（设计师的活），
+// 普通对话里改的是**功能/实现**（工程师的活）。工具分不出来，只有本轮的模式能——所以 mode 由 server 判定后随事件下发。
 import { useState } from 'react';
 import type { Activity } from '../hooks';
+import type { TurnMode } from '../types';
 
-const STAGE_META: Record<string, { who: string; label: string; cls: string }> = {
-  brief: { who: 'PM', label: '需求梳理', cls: 'stage-pm' },
-  architecture: { who: '架构师', label: '方案设计', cls: 'stage-arch' },
+export type Role = 'pm' | 'architect' | 'designer' | 'engineer' | 'qa';
+
+/** 五个角色：名字 + 颜色类 + 一句"这个角色用什么语言说话"。口吻用于卡片 title，让用户知道这个人负责什么。 */
+export const ROLES: Record<Role, { who: string; cls: string; voice: string }> = {
+  pm: { who: '产品经理', cls: 'stage-pm', voice: '用你的语言说清要做什么' },
+  architect: { who: '架构师', cls: 'stage-arch', voice: '用结构的语言决定怎么做' },
+  designer: { who: '设计师', cls: 'stage-design', voice: '用视觉的语言打磨界面' },
+  engineer: { who: '工程师', cls: 'stage-eng', voice: '用实现的语言写代码' },
+  qa: { who: '质检', cls: 'stage-qa', voice: '用结果的语言验收' },
 };
 
-const TOOL_META: Record<string, { who: string; label: string; cls: string }> = {
-  write: { who: '工程师', label: '写入', cls: 'stage-eng' },
-  edit: { who: '工程师', label: '编辑', cls: 'stage-eng' },
-  read: { who: '工程师', label: '读取', cls: 'stage-eng' },
-  validate_app: { who: 'QA', label: '校验', cls: 'stage-qa' },
-  finish_turn: { who: 'PM', label: '收尾', cls: 'stage-pm' },
-  report_plan: { who: 'PM', label: '计划', cls: 'stage-pm' },
+const STAGE_META: Record<string, { role: Role; label: string }> = {
+  brief: { role: 'pm', label: '需求梳理' },
+  architecture: { role: 'architect', label: '方案设计' },
 };
+
+/** 工具 → 角色。设计模式下文件类工具改归设计师（见文件头注释）。 */
+const TOOL_ROLE: Record<string, { role: Role; label: string; designMode?: boolean }> = {
+  write: { role: 'engineer', label: '写入', designMode: true },
+  edit: { role: 'engineer', label: '编辑', designMode: true },
+  read: { role: 'engineer', label: '读取', designMode: true },
+  validate_app: { role: 'qa', label: '校验' },
+  finish_turn: { role: 'pm', label: '收尾' },
+  report_plan: { role: 'pm', label: '计划' },
+};
+
+/** 工具卡该显示谁：设计模式下，文件类工具（write/edit/read）归设计师，其余不变。 */
+export function toolRole(tool: string, mode?: TurnMode): { role: Role; label: string } {
+  const m = TOOL_ROLE[tool];
+  if (!m) return { role: 'engineer', label: tool };
+  return mode === 'design' && m.designMode ? { role: 'designer', label: designLabel(tool) } : { role: m.role, label: m.label };
+}
+
+// 设计模式下把动词换成视觉语言：不是"编辑 styles.css"，而是"调整样式"。
+const designLabel = (tool: string) => (tool === 'write' ? '重绘' : tool === 'edit' ? '调整' : tool === 'read' ? '查看' : tool);
 
 function fmtBytes(n: unknown) {
   return typeof n === 'number' ? `${(n / 1024).toFixed(1)} KB` : '';
 }
 
-export function ActivityCard({ a, onAdjust }: { a: Activity; onAdjust?: (title: string, items: string[]) => void }) {
+export function ActivityCard({ a, onAdjust }: { a: Activity | null; onAdjust?: (title: string, items: string[]) => void }) {
   // 架构卡默认展开：Atoms 的「审查架构」步骤——用户先看到方案，再决定要不要调整。
   // brief 卡仍默认折叠（需求梳理是 agent 自己的复述，不是用户要审的东西）。
-  const [open, setOpen] = useState(a.kind === 'plan' && a.stage === 'architecture');
+  const [open, setOpen] = useState(a?.kind === 'plan' && a.stage === 'architecture');
+  if (!a) return null;
   if (a.kind === 'plan') {
-    const m = STAGE_META[a.stage] ?? STAGE_META.brief;
+    const s = STAGE_META[a.stage] ?? STAGE_META.brief;
+    const r = ROLES[s.role];
     return (
-      <div className={`card activity ${m.cls} ${open ? 'open' : ''}`}>
-        <button className="activity-head" onClick={() => setOpen((o) => !o)}>
-          <span className="who">{m.who}</span>
-          <span className="what">{m.label}</span>
+      <div className={`card activity ${r.cls} ${open ? 'open' : ''}`}>
+        <button className="activity-head" onClick={() => setOpen((o) => !o)} title={r.voice}>
+          <span className="who">{r.who}</span>
+          <span className="what">{s.label}</span>
           <span className="title">{a.title}</span>
           <span className="chev">{open ? '▴' : '▾'}</span>
         </button>
@@ -51,16 +81,17 @@ export function ActivityCard({ a, onAdjust }: { a: Activity; onAdjust?: (title: 
     );
   }
   if (a.kind === 'tool') {
-    const m = TOOL_META[a.tool] ?? { who: '工具', label: a.tool, cls: 'stage-eng' };
+    const { role, label } = toolRole(a.tool, a.mode);
+    const r = ROLES[role];
     const p = (a.args as { path?: string })?.path;
     const detail = a.tool === 'write' ? fmtBytes((a.args as { bytes?: number })?.bytes)
       : a.tool === 'edit' ? `${((a.args as { edits?: unknown[] })?.edits ?? []).length} 处修改`
       : '';
     return (
-      <div className={`card activity compact ${m.cls} ${a.status}`}>
+      <div className={`card activity compact ${r.cls} ${a.status}`} title={r.voice} data-mode={a.mode}>
         <span className={`dot ${a.status}`} />
-        <span className="who">{m.who}</span>
-        <span className="what">{m.label}</span>
+        <span className="who">{r.who}</span>
+        <span className="what">{label}</span>
         {p && <code className="path">{p}</code>}
         {detail && <span className="detail">{detail}</span>}
         {a.status === 'error' && <span className="err">失败</span>}
@@ -69,11 +100,12 @@ export function ActivityCard({ a, onAdjust }: { a: Activity; onAdjust?: (title: 
   }
   if (a.kind === 'validate') {
     const v = a.validation;
+    const r = ROLES.qa;
     return (
-      <div className={`card activity compact stage-qa ${v.ok ? 'ok' : 'bad'}`}>
+      <div className={`card activity compact ${r.cls} ${v.ok ? 'ok' : 'bad'}`} title={r.voice}>
         <span className={`dot ${v.ok ? 'ok' : 'error'}`} />
-        <span className="who">QA</span>
-        <span className="what">校验</span>
+        <span className="who">{r.who}</span>
+        <span className="what">{TOOL_ROLE.validate_app.label}</span>
         <span className="detail">{v.ok ? '通过' : `${v.errors.length} 个问题`}</span>
         {!v.ok && (
           <ul className="inline-errors">
