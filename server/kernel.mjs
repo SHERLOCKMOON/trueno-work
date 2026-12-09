@@ -105,13 +105,13 @@ export async function runTurn(opts) {
 
   // 为什么每轮新建 session：pi 的会话状态在内存里，SQLite 才是事实源。历史消息从 DB 回放给 pi，
   // 这样进程重启 / 多实例都不丢上下文；代价是每轮多付一次历史 token，笔试规模可接受。
-  // pi 的 auth/registry 文件不放在项目 workspace（会污染生成产物），由调用方指定目录。
+  // 为什么全 inMemory：key 由 setRuntimeApiKey 放进内存 Map（pi 源码注释明说 not persisted to disk），
+  // AuthStorage.create / ModelRegistry.create 唯一会做的是读写一个永远为空的 auth.json / 不读 models.json。
+  // 早期每项目建一个 stateDir 只产出 2 字节的 {}，是误把"pi 默认要文件"当成"我们需要文件"。
   const sessionManager = SessionManager.inMemory(cwd);
-  const piStateDir = opts.stateDir || path.join(cwd, '..', '.pi-state', sanitizeId(projectId));
-  mkdirSync(piStateDir, { recursive: true });
-  const authStorage = AuthStorage.create(path.join(piStateDir, 'auth.json'));
+  const authStorage = AuthStorage.inMemory();
   authStorage.setRuntimeApiKey(cfg.provider, cfg.apiKey);
-  const modelRegistry = ModelRegistry.create(authStorage, path.join(piStateDir, 'models.json'));
+  const modelRegistry = ModelRegistry.inMemory(authStorage);
   if (cfg.kind === 'newapi') {
     // 本地网关不是 pi 内置 provider，直接向 registry 注册（不走 extension，时序更确定）。
     modelRegistry.registerProvider(cfg.provider, {

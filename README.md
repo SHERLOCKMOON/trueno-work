@@ -136,6 +136,7 @@ Dockerfile / docker-compose.yml   容器化部署用（本机无 Docker，镜像
 
 **修过的 bug（值得接手者知道）**：
 - **多轮历史回放从初始提交起就是残缺的**（两处叠加）：① `routes.mjs` 回放历史的 filter 只认 `kind:'text'` 的 assistant，而 DB 里 assistant 只有 `kind:'version'` → **assistant 历史一条都没进过回放**，模型每轮只看得到用户消息、看不到自己上轮做了什么；② kernel 回放 assistant 时缺 pi 的 `AssistantMessage.usage`，一旦真放进去，`session.prompt()` 开头的压缩检查就 0s 崩（`reading 'totalTokens'`）。A/B 实证：HEAD kernel + user-only 历史 → 16s 正常；HEAD kernel + 一条 assistant → 15ms 崩；修复版同输入 → 65s 正常。**之前所有"多轮"宣称都是残缺上下文下跑的**，文档里已更正。
+- **删项目不清磁盘 + 每个项目白建一个 pi 状态目录**（2026-12-09 用户问"项目存哪"时查出）。① `DELETE /projects/:id` 只删 DB 行，`data/work/<id>/` 留在盘上——e2e 跑几轮攒了 43 个孤儿目录；DB 层 `ON DELETE CASCADE` 本来是对的，漏的只是文件。修法：路由里 `rmSync(workDir)` 一行。② 更根本的：kernel 每项目建 `data/pi/<id>/` 给 pi 的 `AuthStorage.create` / `ModelRegistry.create`，但 key 是用 `setRuntimeApiKey` 放的——pi 源码注释明说 *not persisted to disk*——所以那个目录里永远只有一个 2 字节的 `{}`。这是把"pi 默认要文件"误当成"我们需要文件"。改用 pi 自带的 `AuthStorage.inMemory()` + `ModelRegistry.inMemory(authStorage)`（`modelsJsonPath=undefined` 时 `loadModels` 直接跳过读文件），`stateDir` 这个概念整个删掉。实证：真实生成一轮 16.9s / 154 个 SSE 事件 / 10 种类型全在，`data/pi` 零新增；DELETE 后 work 目录消失；e2e 48/48。
 
 **缺口（按优先级）**：
 

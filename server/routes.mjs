@@ -1,6 +1,7 @@
 // server/routes.mjs — REST + SSE。外部只认识 db.mjs 和 kernel.mjs 暴露的接口。
 import { Router } from 'express';
 import path from 'node:path';
+import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId } from './kernel.mjs';
@@ -48,6 +49,9 @@ router.delete('/projects/:id', async (req, res) => {
   if (!p) return res.status(404).json({ error: 'not found' });
   if (running.has(p.id)) return res.status(409).json({ error: 'project is running' });
   await db.deleteProject(p.id);
+  // DB 是事实源（versions.files / messages 靠 CASCADE 一起走）；workspace 只是生成时的草稿，
+  // 不删会永远留在 data/work 下——早期版本只删 DB 行，攒了 43 个孤儿目录才发现。
+  rmSync(workDir(p.id), { recursive: true, force: true });
   res.json({ ok: true });
 });
 
@@ -136,7 +140,6 @@ router.post('/projects/:id/run', async (req, res) => {
     const result = await runTurn({
       projectId: p.id,
       cwd,
-      stateDir: stateDir(p.id),
       prompt,
       emit,
       history,
@@ -244,11 +247,6 @@ publicRouter.get('/view/:slug', async (req, res) => {
 
 export function workDir(projectId) {
   return path.join(WORK_DIR, sanitizeId(projectId));
-}
-
-/** pi 的 auth/models 状态目录，与 workspace 分离。 */
-export function stateDir(projectId) {
-  return path.join(path.dirname(WORK_DIR), 'pi', sanitizeId(projectId));
 }
 
 // ---------- HTML rendering ----------
