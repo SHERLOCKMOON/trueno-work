@@ -13,7 +13,7 @@
 | pi（Earendil） | 极简可扩展 agent harness，"skips features like sub-agents and plan mode"；官方无 Web UI，只有 npm 库与 CLI/RPC/SDK | [pi.dev](https://pi.dev/)、[coding-agent README](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/README.md) |
 | DSH（DeepSeek Harness） | MIT 开源"一切皆插件"编码工作台；`npx @deepseek-ai/dsh web` 起 Web UI | [deepseek.com/harness](https://www.deepseek.com/harness/en/) |
 
-## 2. 功能矩阵（本项目 = `c5f94a1` 时点）
+## 2. 功能矩阵（本项目 = `1951b76` 时点）
 
 | # | 能力 | 本项目 | Atoms | v0 | Lovable | pi | DSH |
 |---|---|---|---|---|---|---|---|
@@ -45,7 +45,7 @@
 | C22b | 插件 / 扩展 | ❌ | ❌ | ⚠️ | ✅ | ✅ | ✅ 市场 |
 | C23 | 调度 / 后台任务 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 
-## 3. 本项目现状证据（按标识符，`c5f94a1`；不写行号——`kernel.mjs` / `routes.mjs` 改动频繁，行号一改就错）
+## 3. 本项目现状证据（按标识符，`1951b76`；不写行号——`kernel.mjs` / `routes.mjs` 改动频繁，行号一改就错）
 
 - C1/C10：`server/kernel.mjs` 的 `AGENT_TOOLS` / `createAgentSession` + `tools` / 事件监听；`server/routes.mjs` 的 `run` 路由（SSE）
 - C2/C14：`web/components/PreviewPane.tsx`（srcdoc iframe + 桌面/手机）
