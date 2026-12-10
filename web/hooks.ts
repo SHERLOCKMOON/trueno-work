@@ -66,6 +66,10 @@ export function useProject(id: string | null) {
       setViewingVersion(null);
       // 进程重启后 status 可能停在 running（SSE 断了）；前端以消息流为准，这里不恢复 live
       if (p.status === 'running') setProject({ ...p, status: 'idle' });
+      // 流自然结束的轮次（done=true）：服务端已把本轮事件/版本落库，上面拉回来的 messages 就是它的回放，实时区可以撤了。
+      // 不撤的后果是本轮的活动卡和气泡在列表里画两遍（实时一份 + 回放一份），直到切换项目——e2e-no-version 抓到。
+      // 只撤 done 的：用户点"停止"时流被掐断、done 没到，服务端却还在跑并会在之后落库；此时保留实时区，用户至少看得到已收到的部分。
+      setLive((L) => (L?.done ? null : L));
     } catch (e) {
       setLoadError((e as Error).message);
     }
@@ -116,6 +120,10 @@ export function useProject(id: string | null) {
           return push({ kind: 'retry', attempt: ev.attempt, maxAttempts: ev.maxAttempts, error: ev.error, at: Date.now() });
         case 'error':
           return push({ kind: 'error', message: ev.message, at: Date.now() });
+        case 'no_version':
+          // 走气泡而不是红色错误卡：这不是"出错"，是"这轮没有结果"。文案由服务端给（和落库的是同一句），刷新前后一致。
+          // intent 必须清掉：本轮前面已收到 intent 事件（live.intent = 'edit'），不清的话标签会写成"没动手 · 开始修改"（e2e 抓到）。
+          return { ...cur, text: ev.text, guarded: true, intent: undefined };
         case 'race_lane': {
           // 只动被点名的 lane，另一条原样保留；race 不存在时（理论上 race_lane 先于任何 start 到达）建一份空的。
           const race = cur.race ?? emptyRace();

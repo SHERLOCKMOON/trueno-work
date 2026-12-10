@@ -121,6 +121,24 @@ export function guardReply(intent, reason, ctx = {}) {
 }
 
 /**
+ * "agent 正常收尾但一个文件都没写"的默认原因。kernel 没给 error 时用它——
+ * /run 的 no_version.error、竞速 lane 的 error、noVersionReply 的括号里都取这一句，用户看到的原因不会两套说法。
+ * 以前这里是英文 'no files were produced'：它是给开发者看的内部话，但这条会直接显示在竞速的失败列里。
+ */
+export const NO_FILES_REASON = '模型结束了这一轮，但没有写出任何文件';
+
+/**
+ * agent 跑完却一个文件都没写时给用户看的话。
+ * 为什么要有这句：在此之前这条分支只发 no_version 事件、不落库，前端又没有对应归约——
+ * 用户看到的是转圈结束后什么都没出现：没版本、没报错、刷新后连痕迹都没有（静默失败）。
+ * 文案必须说清两件事：当前应用没被改坏（不是回滚，是压根没动），以及下一步该做什么。
+ * @param {string} [error] kernel 给出的原因；为空则用 NO_FILES_REASON
+ */
+export function noVersionReply(error) {
+  return `这一轮没有产出新版本（${error || NO_FILES_REASON}）。当前应用没有变化，不会被改坏。\n\n可以换个说法再试一次：说清楚要改哪个位置、改成什么样；需求太长的话拆成两句分别发。`;
+}
+
+/**
  * question 类：agent 只答不改。这句系统提示词替代 SYSTEM_PROMPT，且不给工具。
  * 平台事实必须写死在这里（单文件 HTML/CSS/JS、无后端、发布到 /view/<slug>、有版本可回滚）：
  * 不给事实模型就会编——实测它会说"React/TypeScript 技术栈、后端逻辑、移动端桌面端"，HR 看到就是事故。

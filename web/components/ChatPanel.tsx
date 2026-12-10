@@ -16,6 +16,11 @@ const INTENT_LABEL: Record<Intent, string> = {
   off_scope: '超出平台范围',
 };
 
+/** 虚线气泡上方那枚小标签的文案。没有 intent 的 guarded 消息 = 空产出（服务端 noVersionReply），不是门卫拦的。 */
+function guardTag(intent: Intent | undefined) {
+  return intent ? `没动手 · ${INTENT_LABEL[intent]}` : '没产出新版本';
+}
+
 type Props = {
   projectName: string;
   messages: Message[];
@@ -142,8 +147,9 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
         </div>,
       );
     } else if (m.kind === 'text' && m.content.text) {
-      // guarded = 门卫拦下（没跑 agent）。用一个"没动手"的小标签解释：否则用户以为 AI 只是懒得改。
-      const tag = m.content.guarded ? <span className="guard-tag">没动手 · {INTENT_LABEL[m.content.intent ?? 'unclear']}</span> : null;
+      // guarded = 服务端明确"没动手"的消息，两类：门卫拦下（agent 没跑，带 intent）、空产出（agent 跑了但没写出文件，不带 intent）。
+      // 都用小标签说明是哪一类：否则用户以为 AI 只是懒得改。
+      const tag = m.content.guarded ? <span className="guard-tag">{guardTag(m.content.intent)}</span> : null;
       rows.push(<div key={`a${i}`} className={`bubble assistant${m.content.guarded ? ' guarded' : ''}`} data-intent={m.content.intent}>{tag}<div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
     } else if (m.kind === 'race') {
       rows.push(<div key={`r${i}`} className="bubble assistant race-card"><RaceCard lanes={m.content.lanes} onCompare={onCompare} /></div>);
@@ -283,7 +289,7 @@ function LiveView({ live, onAdjust }: { live: LiveTurn; onAdjust?: (title: strin
       {live.activities.map((a, i) => <ActivityCard key={i} a={a} onAdjust={onAdjust} />)}
       {live.text && (
         <div className={`bubble assistant streaming${live.guarded ? ' guarded' : ''}`} data-intent={live.intent}>
-          {live.guarded && <span className="guard-tag">没动手 · {INTENT_LABEL[live.intent ?? 'unclear']}</span>}
+          {live.guarded && <span className="guard-tag">{guardTag(live.intent)}</span>}
           <div className="bubble-text"><Markdown text={live.text} /></div>
         </div>
       )}

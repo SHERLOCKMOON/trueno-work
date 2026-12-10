@@ -15,7 +15,7 @@
     "check": "node scripts/check-syntax.mjs && node --no-warnings=ExperimentalWarning scripts/check-tools.mjs",
     "e2e": "node --no-warnings=ExperimentalWarning scripts/e2e-browser.mjs",
     "e2e:showcase": "node --no-warnings=ExperimentalWarning scripts/e2e-showcase.mjs",
-    "probe:intent": "node --no-warnings=ExperimentalWarning scripts/probe-intent.mjs",
+    "probe:intent": "node --env-file=.env --no-warnings=ExperimentalWarning scripts/probe-intent.mjs",
     "probe:gate": "node --no-warnings=ExperimentalWarning scripts/probe-gate-api.mjs",
     "probe:tools": "node --no-warnings=ExperimentalWarning scripts/probe-tools.mjs",
     "scan:secrets": "node scripts/key-leak-scan.mjs",
@@ -31,7 +31,8 @@
     "e2e:race": "node scripts/e2e-race.mjs",
     "e2e:race-ui": "node scripts/e2e-race-ui.mjs",
     "test:locate": "node scripts/test-locate.mjs",
-    "e2e:locate": "node scripts/e2e-locate.mjs"
+    "e2e:locate": "node scripts/e2e-locate.mjs",
+    "e2e:no-version": "node scripts/e2e-no-version.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-coding-agent": "0.73.1",

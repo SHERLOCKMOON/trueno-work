@@ -67,7 +67,7 @@ export type RunEvent =
   | { type: 'validate'; validation: Validation }
   | { type: 'retry'; attempt: number; maxAttempts: number; error: string }
   | { type: 'version'; version: number; summary: string; validation: Validation; durationMs: number; model: string }
-  | { type: 'no_version'; error: string }
+  | { type: 'no_version'; error: string; text: string }
   | { type: 'error'; message: string }
   // 竞速：lane 内的事件原样包一层（ev 就是上面的 RunEvent），前端按 lane 分流到各自的列。
   | { type: 'race_lane'; lane: Lane; ev: Exclude<RunEvent, { type: 'race_lane' } | { type: 'race_done' }> }

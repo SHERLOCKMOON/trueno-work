@@ -2,7 +2,7 @@
 // 用法：node --env-file=.env scripts/probe-intent.mjs
 // 为什么单独一个脚本而不是只靠 e2e：e2e 每条用例要跑一整轮 agent（15s+），门卫的边界用例有十几个；
 // 这里只测分类（~1s/条），改提示词后能秒级回归。
-import { classifyIntent } from '../server/intent.mjs';
+import { classifyIntent, noVersionReply } from '../server/intent.mjs';
 
 const CASES = [
   // [prompt, hasApp, expected]
@@ -37,5 +37,17 @@ for (const [prompt, hasApp, expected] of CASES) {
   const shown = prompt.length > 36 ? prompt.slice(0, 36) + '…' : prompt;
   console.log(`${ok ? 'PASS' : 'FAIL'} [${v.source.padEnd(8)}] ${expected.padEnd(9)}→${v.intent.padEnd(9)} ${JSON.stringify(shown)}  ${ok ? '' : ' ← ' + v.reason}`);
 }
+
+// ---- 空产出文案（同一模块里的纯函数，不出网）----
+// "agent 正常收尾但一个文件没写"在真实模型上是随机事件，没法稳定复现；这里钉住的是文案契约：
+// 两种原因都要给出"应用没变"（安全）+ "下一步怎么做"（可行动），并且不能把 undefined 漏进句子。
+const bare = noVersionReply('');
+const withWhy = noVersionReply('模型没有调用任何工具');
+const expect = (ok, label, info) => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${ok ? '' : '  ← ' + JSON.stringify(info)}`); };
+expect(bare.includes('没有产出新版本') && bare.includes('当前应用没有变化') && bare.includes('换个说法'), 'noVersionReply(): 无 error 时也给"没变 + 下一步"', bare);
+expect(!bare.includes('undefined') && !bare.includes('（）'), 'noVersionReply(): 无 error 时不留空括号 / undefined', bare);
+expect(withWhy.includes('（模型没有调用任何工具）') && withWhy.includes('当前应用没有变化'), 'noVersionReply(error): 带上原因，且仍有"没变"', withWhy);
+expect(!/undefined/.test(noVersionReply()) && !/undefined/.test(noVersionReply(undefined)), 'noVersionReply(undefined|no-arg): 不漏 undefined', [noVersionReply(), noVersionReply(undefined)]);
+
 console.log(`\n${pass} pass / ${fail} fail  (${Date.now() - t0} ms)`);
 process.exit(fail ? 1 : 0);

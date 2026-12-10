@@ -4,7 +4,7 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId, isAppFile, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
-import { classifyIntent, guardReply, answerQuestion, turnMode } from './intent.mjs';
+import { classifyIntent, guardReply, noVersionReply, NO_FILES_REASON, answerQuestion, turnMode } from './intent.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage, renderPublicApp } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
@@ -303,7 +303,11 @@ router.post('/projects/:id/run', async (req, res) => {
       await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'version', content: { version: v.n, summary: v.summary, validation: v.validation } });
       send({ type: 'version', version: v.n, summary: v.summary, validation: v.validation, durationMs: v.duration_ms, model: v.model });
     } else {
-      send({ type: 'no_version', error: result.error || 'no files were produced' });
+      // 空产出也落库：否则这条提示只存在于实时流里，刷新后用户看到"发了一句话、什么都没发生"。
+      // 形状沿用门卫回复（kind:'text' + guarded）：前端同一处渲染，带"没动手"的虚线气泡样式。
+      const text = noVersionReply(result.error);
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, guarded: true } });
+      send({ type: 'no_version', error: result.error || NO_FILES_REASON, text });
     }
     if (result.error) send({ type: 'error', message: result.error });
     send({ type: 'done', durationMs: result.durationMs });
@@ -420,7 +424,9 @@ router.post('/projects/:id/race', async (req, res) => {
         });
         results.push({ lane: r.lane, version: v.n, summary: v.summary, durationMs: v.duration_ms, error: r.error || null });
       } else {
-        results.push({ lane: r.lane, version: null, summary: '', durationMs: r.durationMs, error: r.error || 'no files were produced' });
+        // 竞速里空产出 = 这条 lane 失败（另一条通常成了，用户选那条），所以保留在 error 字段走红色"失败"样式；
+        // 但文案要是用户看得懂的中文——这一列是直接展示给用户的。
+        results.push({ lane: r.lane, version: null, summary: '', durationMs: r.durationMs, error: r.error || NO_FILES_REASON });
       }
     }
     // 竞速结果只落一条 assistant 消息（kind:'race'）：前端回放据此画"对比 A|B"卡，不用把两条 lane 的事件再拼一遍。
