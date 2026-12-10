@@ -1,6 +1,6 @@
 # TruenoWork 架构文档
 
-> 版本对应 `e2e76e6`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
+> 版本对应 `c788211`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
 > 写作原则：**每个模块都写"否决了什么"**。只写选型理由是面试话术；写清为什么不选另一条路，接手者才能重新做判断。
 
 ## 0. 一分钟读懂
@@ -12,6 +12,8 @@
 | 运行形态 | 一个 Node 进程 = API + SSE + 前端静态产物 + 公开页 |
 | 迭代单位 | **项目 (project)**：一段对话历史 + 一个工作目录 + 一列版本快照 |
 | 公开托管 | 项目可发布到 `/view/<slug>?n=<version>`，任何人可访问，无需登录 |
+| 两个方案拿不准怎么办 | **竞速**：同一句需求并行跑 A / B 两条 lane，并排预览后点「采用」；未选中的那条仍是一个可还原的版本（见 §2「竞速轮次」） |
+| 点预览里的元素能跳到源码吗 | **定位**：`web/locate.ts` 用纯函数按 id / class / 文本打分定位到 `index.html` 的行；证据不足就明说「脚本生成的元素」或「匹配到多处」，**绝不猜一个行号** |
 
 | 层 | 目录 | 职责 | 依赖方向 |
 |---|---|---|---|
@@ -25,18 +27,19 @@
 |---|---|---|---|
 | `server/index.mjs` | 入口：装 `/api` 路由与 `/view` 公开路由，托管 `web/dist`，8MB 请求体上限，启动前播种 + 复位僵死状态 | — | `routes` `seed` `env` |
 | `server/env.mjs` | 若存在 `.env` 则加载，不覆盖已有环境变量 | — | — |
-| `server/routes.mjs` | 全部 HTTP 面：项目 CRUD、SSE 生成、版本（含手动存版）、KV、预览、发布、showcase | `router` `publicRouter` `WORK_DIR` `workDir` `renderApp` | `kernel` `intent` `validate` `db` `publish` |
+| `server/routes.mjs` | 全部 HTTP 面：项目 CRUD、SSE 生成（`run` 单轮 + `race` 竞速）、版本（含手动存版与采用 lane）、KV、预览、导出、发布、showcase | `router` `publicRouter` `WORK_DIR` `workDir` `renderApp` | `kernel` `intent` `validate` `db` `publish` |
 | `server/kernel.mjs` | **唯一和 pi 对话的地方**：系统提示词（build/edit 两套）、工具白名单、一轮生成的生命周期 | `runTurn` `AGENT_TOOLS` `exposedAgentTools` `resolveProvider` `resolveThinkingLevel` `readWorkspace` `seedWorkspace` `isAppFile` `SYSTEM_PROMPT` `SYSTEM_PROMPT_EDIT` | `db`（只读路径）、`validate`、pi |
 | `server/intent.mjs` | 意图门卫：无工具的小模型分类，决定"该不该动手" | `classifyIntent` `guardReply` `answerQuestion` `turnMode` | pi-ai（一次性调用） |
 | `server/validate.mjs` | QA 规则：能不能在浏览器跑起来的最低门槛 | `validateApp` | — |
 | `server/db.mjs` | 唯一数据入口：SQLite 四张表 | 项目/版本/消息/KV 的 async 函数、`DB_PATH` | `node:sqlite` |
 | `server/seed.mjs` | 首次启动写入 showcase 成品与需求模板 | `seedIfNeeded` `SHOWCASE` `TEMPLATES` | `db` |
 | `server/publish.mjs` | 公开页的**平台层**：右下角署名条（`renderCreditBar`，shadow DOM）+ 失败态外壳（未找到 / 无发布版本）。服务端唯一一处品牌文案 | `renderPublicApp` / `renderPublicPage` / `BRAND` | — |
-| `web/App.tsx` | hash 路由 + 工作台骨架 + 发布/还原 + 手动存版后不跳预览 | `App` | 全部组件 |
-| `web/hooks.ts` | `useProject`：SSE 事件的归约器，前端唯一状态源 | `useProject` `Activity` `LiveTurn` | `api` |
-| `web/api.ts` | `/api` 调用封装 + SSE 读取 | `api` | — |
+| `web/App.tsx` | hash 路由 + 工作台骨架 + 发布/还原 + 手动存版与采用 lane 后不跳预览 | `App` | 全部组件 |
+| `web/hooks.ts` | `useProject`：SSE 事件的归约器，前端唯一状态源（竞速事件按 lane 分流到 `live.race`） | `useProject` `Activity` `LiveTurn` | `api` |
+| `web/api.ts` | `/api` 调用封装 + SSE 读取（`run` 与 `race` 共用同一个流读取器，只差路径） | `api` | — |
+| `web/locate.ts` | **选中元素 → 源码行**的纯函数：解析 `cssPath`、扫 `index.html` 开标签、打分裁决；不调模型、不读 DOM | `locateElement` `describeLocation` `Location` `Picked` | — |
 | `web/theme.ts` | 皮肤/外观运行时：`<html>` 属性是唯一事实源，localStorage 只负责"刷新后还记得" | `useTheme` `setSkin` `setTheme` `getSkin` `getTheme` | react |
-| `web/components/*` | `ChatPanel` 对话与活动卡、`PreviewPane` 预览与选元素、`CodeView` **在线编辑器**、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布、`ThemeSwitch` 皮肤/外观切换 | — | — |
+| `web/components/*` | `ChatPanel` 对话与活动卡（含竞速开关与定位 chip）、`PreviewPane` 预览与选元素（`compact` 模式给竞速复用）、`RacePanel` 竞速 A\|B 并排对比、`CodeView` **在线编辑器**（含跳行高亮）、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布（含「下载 HTML」）、`ThemeSwitch` 皮肤/外观切换 | — | — |
 
 **阅读顺序**：`index.mjs` → `routes.mjs` 的 `POST /projects/:id/run` → `kernel.mjs` 的 `runTurn` → `intent.mjs` → `validate.mjs` → `db.mjs`。这条线走完，系统的主干就全看过了。
 
@@ -69,6 +72,38 @@
 2. **文件只认工作目录**。`runTurn` 结束后 `readWorkspace(cwd)` 从磁盘读回真实文件，而不是相信 agent 说它写了什么。版本快照、校验、预览都基于这份读回。
 3. **一轮 = 一个版本**。没有产出文件（只回答、被拦下、出错）就不建版本。
 
+### 竞速轮次（`/race`）
+
+竞速是第二条流式路径：同一句 prompt 并行跑两条 lane，各自产出候选版本，用户看过并排预览后再选一个。它不是"调两次 `/run`"，而是自己的一条路由——原因见下面不变量和 §11 的否决表。
+
+```
+浏览器                       routes.mjs (/race)                    lane A (cwd: <id>-race-a)      lane B (cwd: <id>-race-b)
+  │ POST /projects/:id/race   │ racing.add · status=running · 用户消息落一次 │                               │
+  │──────────────────────────▶│ seed 两个 lane 目录 ← 当前版本的文件      │                               │
+  │◀─ SSE: start ─────────────│                                        │                               │
+  │                           │── classifyIntent（只判一次，不按 lane 包）│                               │
+  │◀─ SSE: intent ────────────│◀─ unclear/off_scope ─▶ guarded + done   │（不跑 agent）                  │
+  │                           │◀─ question ─▶ answered + done           │（不跑 agent）                  │
+  │                           │── runTurn ────────────────────────────▶ │                               │
+  │                           │── runTurn ──────────────────────────────┼──────────────────────────────▶│
+  │◀─ SSE: race_lane {A, ev} ─│◀────────────────── pi 事件翻译 ──────────│                               │
+  │◀─ SSE: race_lane {B, ev} ─│◀────────────────── pi 事件翻译 ──────────┼───────────────────────────────│
+  │                           │◀─ { files, … } 或 { error } ────────────│（各自 catch，Promise.all 不 reject）
+  │                           │ addLaneVersion ×N（current_version 不动）│                               │
+  │◀─ SSE: race_done {lanes} ─│ 写一条 kind:'race' 的 assistant 消息     │                               │
+  │◀─ SSE: done ──────────────│ status=idle · racing.delete             │                               │
+  │                           │                                        │                               │
+  │ POST /race/:n/pick ──────▶│ pickLaneVersion(n) → seed 主工作区 → 写 kind:'race_pick' ─────────────────────│
+```
+
+竞速自己的三个不变量（和上面三个并存，不替代）：
+
+1. **lane 版本不动 `current_version`**。两条 lane 落版本走 `db.addLaneVersion`：分配 `n`、写入 `lane` 列，但**不**推进 `current_version`、不碰 `status`。只有 `pick` 路由调 `db.pickLaneVersion` 才把它设为当前。否则比到一半项目就已经"变成 B 了"，没选的那条反而成了历史。
+2. **`racing` 与 `running` 互检**。竞速是第二把锁而不是复用 `running`：两条 lane 共用一次请求、一个 SSE 流，`finally` 只该清自己这把。但两把锁必须互相看见——`/run` 和手动存版在竞速期间返回 409（`'project is already running'` / `'project is running'`），`/race` 在普通生成期间也返回 409。竞速期间两个 lane 目录正在被改写、`current_version` 随时可能被 `pick` 推进，此刻再接一轮普通生成 = 第二个 agent 以"竞速前"的基线写主工作区，和用户即将采用的方案打架。
+3. **单 lane 失败隔离**。每条 lane 自己 `catch`，错误转成 `{ error, files: {} }` 返回，`Promise.all` 永不 reject；一条挂了另一条照常落版本、`race_done` 照常发。全局 `catch` 只兜门卫分类和落库自身的异常。和 `run` 一样，门卫的三条路线都以 `return` 结束，必须和 agent 路径共用同一个 `finally`，否则项目永远卡在 `racing`。
+
+还有两条边界：**用户消息只落一次**（两条 lane 回放的是同一句话，落两次历史里用户像连说了两遍）；**两条 lane 的起点必须完全一致**（都从当前版本的文件 seed 到各自的目录，主工作区不动——pick 时才换成选中的那份）。
+
 ## 3. 存储模型
 
 SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`，默认 `data/atoms.db`。工作目录 `ATOMS_WORK_DIR`，默认与数据库同级的 `work/<id>/`——两者默认一起搬，`ATOMS_DATA_DIR` 改一处即可整体迁移。
@@ -76,15 +111,17 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | 表 | 字段 | 说明 |
 |---|---|---|
 | `projects` | `id` (uuid) · `slug` (unique) · `name` · `prompt` · `status` (`idle`/`running`/`error`) · `current_version` · `created_at` · `updated_at` | `slug = slugify(name) + '-' + id 前 6 位`，用于公开页 |
-| `versions` | `n` · `summary` · `files` (JSON) · `validation` (JSON) · `model` · `duration_ms` · `created_at` | `UNIQUE(project_id, n)`；`files` 是**完整快照**，不是增量 |
-| `messages` | `role` (`user`/`assistant`/`event`) · `kind` (`text`/`plan`/`activity`/`version`/`error`…) · `content` (JSON) | `kind` 对 SSE 事件类型，落盘规则见 §8 |
+| `versions` | `n` · `summary` · `files` (JSON) · `validation` (JSON) · `model` · `duration_ms` · `created_at` · `lane` (nullable) | `UNIQUE(project_id, n)`；`files` 是**完整快照**，不是增量；`lane` 为 `'A'`/`'B'` 表示这一版是竞速候选，`NULL` = 普通轮次 / 手动保存 / showcase |
+| `messages` | `role` (`user`/`assistant`/`event`) · `kind` (`text`/`plan`/`activity`/`version`/`race`/`race_pick`/`race_lane`/`error`…) · `content` (JSON) | `kind` 对 SSE 事件类型，落盘规则见 §8 |
 | `kv` | `(project_id, k)` 主键 · `v` · `updated_at` | 生成应用通过 `localStorage` 垫片写入的业务数据 |
 
 派生关系：`projects.current_version` 与 `status` 是**缓存**，真值在 `versions` 和 `run` 路由的 `running` 集合里。进程崩溃会留下 `status='running'` 的僵尸，所以启动时 `resetStaleRunning()` 一律复位为 `idle`。
 
+**为什么 `lane` 放在 `versions` 表而不是单独的 race 表**：一条竞速 lane 的产物就是一个版本——完整的文件快照、摘要、校验结果、模型、耗时，字段和普通版本一模一样，只多一个"它是候选 A 还是 B"的标记。单独建一张 `races` 表就得把 `files` 再存一份或者用外键绕回来，预览、还原、版本列表全要多一个分支判断"这是不是竞速版本"。放在 `versions.lane` 上，这些路径**一行都不用改**：`listVersions` 多带一列，前端只在有值时画个徽标；`pick` 本质上就是一次带副作用的"还原到第 n 版"（同样把文件 seed 回主工作区）。未选中的那条 lane 也是一个真实版本，像任何历史版本一样可以还原——它不是"失败品"，只是没被选。列通过 `addColumnIfMissing('versions', 'lane', 'TEXT')` 加上，老库无感升级；可空是因为普通版本、手动保存、showcase 都没有 lane，用 `NULL` 而不是空串，前端 `row.lane ?? null` 一处归一。
+
 **为什么是完整快照而不是 git**：一个版本平均 3 个文件、几十 KB；快照让"预览 v2"、"还原到 v2"是一次 `SELECT`，不需要工作树、不需要处理未提交改动。否决 git 的原因不是能力不够，是它引入了一个**第二事实源**（仓库状态 vs 数据库状态），两者会对不上。
 
-**为什么消息事件也落盘**：刷新页面后对话里要能看到"当时产品经理梳理了什么、质检发现了什么"。不落盘的分两类：太碎可重建的（`text_delta`、`thinking_delta`、`tool_start`、`done`），以及直播专属的收尾信号（`version`、`no_version`、`error`）——后者的内容由同时写入的 assistant 消息或版本表承载，完整边界见 §8 的 SSE 表。
+**为什么消息事件也落盘**：刷新页面后对话里要能看到"当时产品经理梳理了什么、质检发现了什么"。不落盘的分三类：太碎、可重建的（`text_delta`、`thinking_delta`、`tool_start`、`done`）；不落事件行、但**内容另有副本**的（`version` → 版本表；`guarded` / `answered` / `no_version` → 同时写入的 `assistant/text`）；以及真正直播专属、刷新即丢的 `error`（§12 #11）。完整边界见 §8 的 SSE 表。
 
 ## 4. pi 集成（`kernel.mjs`）
 
@@ -154,13 +191,13 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
    - **选取层**（仅预览）：父窗口发 `atoms:pick:start` 后，鼠标悬停高亮元素，点击时回传 `atoms:pick` 与一条 CSS 选择器路径（最多 6 层，`:nth-of-type` 定位，跳过 `atoms-pick*` 自身节点）；Esc 或 `atoms:pick:stop` 退出。
 4. KV 内容里的 `<` 转义成 `\u003c`，防止数据截断 `<script>`。
 
-`mode: 'thumb'` 用于首页缩略图：去掉交互层，只渲染。
+`mode: 'thumb'` 用于首页缩略图：去掉交互层，只渲染。`mode: 'export'` 用于「下载 HTML」：和 `thumb` 一样不带 bootstrap（离线文件没有父窗口可以 postMessage，也没有服务端 KV），区别只在响应头——`Content-Disposition: attachment; filename="<slug>-v<n>.html"`，让浏览器走下载而不是导航。
 
 **为什么不做服务端渲染截图当缩略图**：无头浏览器是另一个进程、几十 MB 依赖、冷启动数秒；真实 iframe 按 1280×800 渲染再缩放，零依赖且永远和预览一致。代价是首页同时挂多个 iframe，目前 6 张卡可接受。
 
 ## 8. REST API 与 SSE 事件表
 
-所有接口挂在 `/api` 下，请求体与响应都是 JSON；唯一的流式接口是 `run`。公开页 `/view/:slug` 不带 `/api` 前缀。请求体上限在 `index.mjs` 全局设为 **8MB**（`express.json({ limit: '8mb' })`）——手动存版一次提交整份文件集，默认的 256KB 在一个稍大的 `app.js` 上就会撞到。
+所有接口挂在 `/api` 下，请求体与响应都是 JSON；流式接口只有两个——`run`（单轮生成）和 `race`（竞速，同一句 prompt 并行两条 lane），两者共用同一套 SSE 解析，只是端点和事件包装不同。公开页 `/view/:slug` 不带 `/api` 前缀。请求体上限在 `index.mjs` 全局设为 **8MB**（`express.json({ limit: '8mb' })`）——手动存版一次提交整份文件集，默认的 256KB 在一个稍大的 `app.js` 上就会撞到。
 
 | 方法与路径 | 作用 | 失败码 |
 |---|---|---|
@@ -169,18 +206,23 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | `GET /showcase` · `GET /showcase/:id/thumb` | 成品示例与其缩略图 | 404 |
 | `POST /showcase/:id` | 把成品复制成一个新项目 | 404 |
 | `GET /projects` · `POST /projects` | 列表 / 新建（`name` ≤80 否则 400；`prompt` 超过 4000 字**静默截断，不报错**） | 400 |
-| `GET /projects/:id` · `PATCH`（改名）· `DELETE` | 读（含 `messages`）/ 改名 / 删除 | 404；`DELETE` 在运行中 409 |
-| `GET /projects/:id/versions` · `GET …/versions/:n` | 版本列表 / 单个版本快照 | 404 |
+| `GET /projects/:id` · `PATCH`（改名）· `DELETE` | 读（含 `messages`）/ 改名 / 删除（连带删主工作区和两个竞速 lane 目录） | 404；`DELETE` 在运行中 409（竞速中文案为 `'project is racing'`） |
+| `GET /projects/:id/versions` · `GET …/versions/:n` | 版本列表（含 `lane`）/ 单个版本快照 | 404 |
 | `POST /projects/:id/versions/:n/restore` | 把 vN 的文件写回工作区，`current_version` 指向 N | 404；运行中 409 |
 | `POST /projects/:id/versions` `{files, summary?}` | **手动存版**：`validateApp` 通过 → 写回工作区 → 新建版本（`model:'manual'`，`summary` 缺省"手动编辑代码"，≤200 字） | 404 / 409（运行中）/ 400（`files` 不是对象或含外来文件名）/ 422（校验有错误） |
-| `POST /projects/:id/run` | **SSE**：跑一轮（门卫 → agent → 校验 → 版本）；首轮 build，之后 edit | 404 / 409（运行中）/ 400（空 prompt） |
+| `POST /projects/:id/run` | **SSE**：跑一轮（门卫 → agent → 校验 → 版本）；首轮 build，之后 edit | 404 / 409（运行中**或竞速中**）/ 400（空 prompt） |
+| `POST /projects/:id/race` | **SSE**：竞速——门卫判一次 → 两条 lane 并行 `runTurn` → 各自 `addLaneVersion`（`current_version` 不动）→ `race_done` | 404 / 409（运行中**或竞速中**）/ 400（空 prompt） |
+| `POST /projects/:id/race/:n/pick` | **采用**某条 lane：`current_version` 指向 N、文件 seed 回主工作区、写一条 `race_pick` 消息；响应 `{project, version}` 对齐 `restore` | 404（项目或版本不存在）/ 409（运行中或竞速中；或 N 不是竞速 lane：`'version is not a race lane'`） |
 | `GET` · `PUT` · `DELETE /projects/:id/kv[/:key]` | 生成应用的业务数据（值必须是字符串） | 404 / 400 / 413（超限） |
-| `GET /projects/:id/preview?n=` | 渲染后的 HTML 文档（预览、缩略图、公开页共用） | 404 |
+| `GET /projects/:id/preview?n=` | 渲染后的 HTML 文档（预览、缩略图、导出、公开页共用 `renderApp`） | 404 |
 | `GET /projects/:id/files?n=` | 版本的原始文件与校验结果；`n=0` 返回空 | 404 |
+| `GET /projects/:id/export?n=` | **下载 HTML**：`renderApp(…, {mode:'export'})` + `Content-Disposition: attachment`，文件名 `<slug>-v<n>.html`；`n` 缺省为当前版本 | 404（项目不存在 / `{error:'no version to export'}` 无版本） |
 | `POST /projects/:id/publish` `{n}` | 重跑校验，通过则返回公开链接 `/view/<slug>?n=<n>` | 404 / 422（校验有错误） |
 | `GET /view/:slug?n=` | 公开页（不在 `/api` 下，无需登录） | 404 |
 
 **`restore` 不建新版本**。它只移动指针并把文件写回工作区；下一轮对话才会产生新版本。如果恢复本身也建版本，版本列表里会出现一份与旧版逐字节相同的多余快照。旧版本行从不删除，所以历史不会丢。
+
+**`pick` 同理不建新版本**。采用 lane 版 N 只做两件事：`current_version` 指向 N、把 N 的文件 seed 回主工作区——和 `restore` 是同一个动作，差的只是多写一条 `kind:'race_pick'` 消息（让回放能显示"这一版来自竞速"）。如果 `pick` 也建版本，版本列表里会同时有 `[2, B]` 和 `[3, B 的副本]`，用户分不清哪个是竞速产物、哪个是采用动作。
 
 ### SSE 事件
 
@@ -197,11 +239,19 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | `validate` | `{ok, errors, warnings, stats}` | 是 | agent 调 `validate_app` 或轮次末兜底校验 |
 | `retry` | `attempt` `maxAttempts` `error` | 是 | pi 自动重试 |
 | `version` | `version` `summary` `validation` `durationMs` `model` | 否（另存一条 `assistant/version`，并写 `versions` 表） | 本轮产出 |
-| `no_version` | `error` | 否 | 跑完但没有文件。只在直播里出现，刷新后看不到（见「已知限制」） |
-| `error` | `message` | 否 | 同上：只在直播里出现 |
-| `done` | `durationMs` | 否 | 流结束信号，前端据此解锁输入框 |
+| `no_version` | `error` `text` | 否（另存一条 `assistant/text`，`guarded: true`、不带 `intent`） | 跑完但没有文件。`text` 是给用户看的完整说明（`noVersionReply` 生成），落库的就是这一句，刷新后照常显示。`error` 是兼容字段：原因短句，供脚本/调试读取 |
+| `error` | `message` | 否 | 只在直播里出现：没有 assistant 副本，刷新后查不到（§12 #11） |
+| `done` | `durationMs` | 否 | 流结束信号。**它不解锁输入框**——归约器只把 `live.done` 置真；输入框是在 fetch 的流真正关闭后、`send` 的 `finally` 把项目状态置回 `idle` 时才解锁的 |
+| `race_lane` | `lane` `ev`（一条完整的 `RunEvent`，不含 `race_lane`/`race_done`） | 是（`kind:'race_lane'`，**整条包装落盘**）；内层 `text_delta`/`thinking_delta`/`tool_start`/`done` 例外不落 | 仅 `/race`。两条 lane 共用一个流，每个事件包一层 `{type:'race_lane', lane, ev}` 再发，前端按 `lane` 分流到各自的列。落盘用同一个包装：回放时 `toActivity` 不认它 → 整组跳过，不会把两条 lane 的工具卡混成一条时间线 |
+| `race_done` | `lanes: [{lane, version, summary, durationMs, error}]` | 否（另存一条 `assistant/race`） | 仅 `/race`。两条 lane 都已收尾、版本都已落库。`version: null` 表示这条 lane 没产出文件，此时 `error` 一定非空（`NO_FILES_REASON` 或真实异常）——`pick` 接口靠 `picked.error` 判定不可采用并返回 409，所以这个字段是结构性的，不能为了"好看"清空。文案是中文：这一列直接展示给用户 |
 
-**落盘规则的真实边界**（以 `routes.mjs` 为准）：只有走 `emit()` 的事件会写 `messages(role:'event')`；`guarded`/`answered`/`version`/`no_version`/`error`/`done` 走的是裸 `send()`，不写事件行。其中前三者的**内容**由同时写入的 assistant 消息承载，所以刷新后不丢；`no_version` 与 `error` 没有这样的副本，是直播专属——代价是"上一轮为什么失败"刷新后查不到，换来的是不把瞬时错误当历史污染对话流。
+`/race` 里的 `start`/`intent`/`guarded`/`answered`/`error`/`done` 和 `/run` 完全一样，**不包 lane**——门卫判定的是"这一句 prompt 该不该做"，两条 lane 共享，前端也只在顶层处理一次。
+
+**落盘规则的真实边界**（以 `routes.mjs` 为准）：只有走 `emit()` 的事件会写 `messages(role:'event')`；`guarded`/`answered`/`version`/`no_version`/`error`/`done` 走的是裸 `send()`，不写事件行。其中 `guarded`/`answered`/`version`/`no_version` 的**内容**由同时写入的 assistant 消息承载，所以刷新后不丢；`no_version` 是 `c788211` 补上的——此前它和 `error` 一样没有副本，结果是"空产出"静默失败（见 §11.10）。只剩 `error` 仍是直播专属——代价是"上一轮为什么报错"刷新后查不到，换来的是不把瞬时错误当历史污染对话流。
+
+竞速把这条边界再推了一步。`/race` 有两套发送器：顶层 `send()` 和按 lane 的 `emitFor(lane)`，后者发出去之前先包成 `race_lane`。落盘过滤和 `/run` 的 `emit` 一致（`text_delta`/`thinking_delta`/`tool_start`/`done` 不落），只是多套了一层包装。竞速的**结果**不走事件落盘，而是写一条 `role:'assistant', kind:'race', content:{lanes, prompt}`——前端回放据此画对比卡，不用把两条 lane 的事件再拼一遍。`pick` 同理写一条 `kind:'race_pick', content:{version, lane}`。这两条 assistant 消息都不对应任何 SSE 事件，纯粹是为了回放。
+
+竞速 lane 的事件虽然是 fire-and-forget，但**顺序不会乱**：`db.addMessage` 的函数体是同步的（`node:sqlite` 的 `DatabaseSync`），调用即 INSERT、即分配自增 `id`，`async` 只是外壳；`listMessages` 按 `id` 排序。lane 事件全部在 `Promise.all` 结算之前就已写入，`kind:'race'` 结果消息在结算之后才 `await` 写入，所以结果卡一定排在所有 lane 事件之后。
 
 `emit` 被 pi 的事件监听器**同步**调用，不能 `await`。所以落库失败只能 `.catch` 记日志——否则 unhandled rejection 会炸掉整个进程。
 
@@ -214,29 +264,56 @@ App
 ├─ 顶栏：品牌 · 状态灯 · 皮肤/外观切换（紧凑） · 发布按钮
 ├─ ProjectList（#/） 首页：品牌 hero + 皮肤/外观切换 · 新建表单 · showcase · 项目列表
 └─ Workbench（key = 项目 id，#/p/<id>）
-   ├─ ChatPanel        对话：消息气泡、活动卡、思考流、输入框
-   ├─ Stage（右栏）    预览 / 代码 / 素材 三个视图
-   │  ├─ PreviewPane   iframe + 桌面/手机切换 + 选取模式
-   │  ├─ CodeView      在线编辑器：文件 tab + 可编辑文本区 + 校验错误 + 存为新版本
+   ├─ ChatPanel        对话：消息气泡、活动卡、思考流、输入框（含「竞速」开关、选中元素的定位 chip）
+   ├─ Stage（右栏）    预览 / 代码 / 素材 三个视图；项目竞速过之后多一个「竞速 A|B」tab
+   │  ├─ PreviewPane   iframe + 桌面/手机切换 + 选取模式；compact 模式（只传 versionN + 标题）给 RacePanel 复用
+   │  ├─ RacePanel     两条 lane 并排（各一个 compact PreviewPane）+ 耗时 + 「采用」
+   │  ├─ CodeView      在线编辑器：文件 tab + 可编辑文本区 + 校验错误 + 存为新版本；focusLine 跳行高亮
    │  └─ AssetsView    assets/*.svg 列表 + 灯箱
-   ├─ VersionList      版本列表 + 恢复
-   └─ PublishDialog    发布
+   ├─ VersionList      版本列表（竞速版本带 lane 徽标）+ 恢复
+   └─ PublishDialog    发布 + 「下载 HTML ⤓」
 ```
 
-**样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局。令牌与皮肤机制见 §11.3。
+前端源码（`web/`）：`App.tsx` `main.tsx` `hooks.ts` `api.ts` `locate.ts` `types.ts` `theme.ts` `brand.ts` `index.html` `styles.css` `vite.config.ts`；`components/` 下 `ActivityCard` `AssetsView` `ChatPanel` `CodeView` `Markdown` `PreviewPane` `ProjectList` `PublishDialog` `RacePanel` `ThemeSwitch` `VersionList`；`css/` 下 `code-editor.css` `race.css`。
 
-**状态只有一个来源**：`useProject(id)` 是唯一的状态容器，持有 `project`、`messages`、`files`、`validation`、`viewingVersion`、`live`。它暴露的 `send` / `stop` / `reload` / `viewVersion` 是组件改状态的**仅有途径**。组件之间不互相传状态——`Workbench` 之下没有任何兄弟组件间的回传链。
+验证脚本（`scripts/`）分三类，`package.json` 里各对应一个 `npm run`：**REST 探针**（`probe-*.mjs`，不起浏览器，直接打 API）、**真浏览器 e2e**（`e2e-*.mjs`，起 headless Chrome 走 CDP）、**纯函数测试**（`test-locate.mjs`，只跑 `locate.ts`，毫秒级）。本轮新增 `probe-race.mjs`（竞速 REST）、`e2e-race.mjs`（竞速全流程 REST）、`e2e-race-ui.mjs`（竞速真浏览器）、`probe-export.mjs`（导出）、`e2e-locate.mjs` + `test-locate.mjs`（定位）。真浏览器脚本共用一份 CDP 传输层 `scripts/lib/cdp.mjs`（`launch` / `waitFor` / `inFrame` / `evaluate` …）；目前只有 `e2e-locate.mjs` 和 `e2e-race-ui.mjs` 迁过去了，早期的 `e2e-browser.mjs` / `e2e-edit-turn.mjs` / `e2e-save-edit.mjs` / `e2e-theme.mjs` / `e2e-credit.mjs` 以及截图用的 `shoot-docs.mjs` 仍各自内联一份"起 Chrome + 连 WebSocket"的代码（见 §12）。
 
-**SSE 事件 → 状态的归约**全部在 `hooks.ts` 的 `handleEvent` 里，一个 `switch` 写完：
+**样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局；`web/css/race.css` 只放竞速面板的两列布局。令牌与皮肤机制见 §11.3。
+
+**状态只有一个来源**：`useProject(id)` 是唯一的状态容器，持有 `project`、`messages`、`files`、`validation`、`viewingVersion`、`live`。它暴露的 `send` / `stop` / `reload` / `viewVersion` 是组件改状态的**仅有途径**。组件之间不互相传状态——`Workbench` 之下没有任何兄弟组件间的回传链。竞速轮次不另开状态容器：`live.race` 是 `LiveTurn` 上的一个可选字段（`{lanes: {A, B}, result}`），`send(prompt, {race: true})` 时就把它初始化好，两列「运行中」立刻出现，而不是等第一个 `race_lane` 事件才冒出来。
+
+**SSE 事件 → 状态的归约**全部在 `hooks.ts` 的 `handleEvent` 里，一个 `switch` 写完。`live` 是一个对象（`LiveTurn`：`activities` 活动卡数组、`thinking`、`text`、`done`、可选的 `intent`/`mode`/`guarded`/`race`），每个事件返回一个新对象：
 
 | 事件 | 归约 |
 |---|---|
-| `start` / `intent` | 清空 `live`，记下 `mode` |
-| `tool_start` / `tool_end` | 累加到 `live.tools` |
+| `intent` | 记下 `intent` 与 `mode`（设计师归属）。**不清空 `live`**——`send` 在发请求前就已经初始化好了，也没有 `start` 这个 `case`（服务端会发 `start`，归约器走 `default: return cur`） |
+| `guarded` | `text` = 门卫回复，`guarded: true`，带上 `intent` |
+| `no_version` | `text` = 服务端给的完整说明，`guarded: true`，**`intent` 清成 `undefined`**——本轮前面已经收到过 `intent: 'edit'`，不清的话标签会写成「没动手 · 开始修改」（e2e 抓到的真 bug） |
+| `answered` | 追加到 `text`，`intent: 'question'` |
+| `tool_start` | 往 `activities` 推一张 `running` 的工具卡（带 `mode`，决定角色归属） |
+| `tool_end` | 把**最早的**同名 `running` 卡关掉（`ok` / `error`）。`end` 事件不带 path，并发时按 FIFO 配对 |
 | `text_delta` / `thinking_delta` | 追加到 `live.text` / `live.thinking` |
-| `plan` / `validate` / `retry` | 追加到 `live.events` |
-| `version` | 关闭 `live`，把 `files` 切到新版，`reload()` 拉持久化后的消息 |
-| `guarded` / `answered` / `no_version` / `error` | 关闭 `live`，`reload()` |
+| `plan` / `validate` / `retry` / `error` | 各往 `activities` 推一张对应类型的卡 |
+| `version` | 不动 `live`（`return cur`）；副作用是 `current_version` 指向新版、拉新文件、清 `viewingVersion` |
+| `race_lane {lane, ev}` | **只动被点名的 `live.race.lanes[lane]`，另一条原样保留**。内层 `text_delta` → 该 lane 的 `text`；`tool_start` → `tool` 名 + `toolCount+1`；`tool_end` / `validate` → `tool: null`；`error` → `error` + `done: true`。内层 `plan` / `thinking_delta` / `retry` 对两列并排的紧凑视图没有增量信息，**不进状态**（`return cur`） |
+| `race_done {lanes}` | `live.done = true`，`live.race.result = lanes`；两条 lane 的实时状态原样保留，面板用 `result` 画最终耗时与版本号 |
+| `done` | `live.done = true` |
+
+**一轮的生命周期，以及 `live` 什么时候撤**（三个时间点，缺一个就出 bug）：
+
+1. `send` 发请求**之前**初始化 `live`（竞速时直接带上空的 `race`，两列「运行中」立刻出现）。
+2. 事件到达时走上面的归约；流关闭后 `send` 的 `finally` 把 `done` 置真、400ms 后 `load()`。
+3. `load()` 成功拉回消息后执行 `setLive((L) => (L?.done ? null : L))`——**只有 `done` 的轮次才撤**。理由：流自然结束 ⇒ 服务端已经把本轮的消息/版本落库 ⇒ 刚拉回来的 `messages` 就是它的回放，实时区再留着就是画第二遍（活动卡和气泡各重复一份，直到切换项目）。这条在 `c788211` 才修，之前每一轮都会重复渲染，只是没人回头看。
+
+为什么只认 `done` 一个条件、不加别的判断：
+
+- **不在 `done` 事件里、也不在 `finally` 里直接撤**——那时 `load()` 还没返回，实时区一撤、回放还没到，中间有约 400ms 的空白闪烁。
+- **不用 `if (!abortRef.current)` 之类的"有没有在跑"判断**——`done` 已经覆盖了"上一轮的延迟 `load()` 晚于新一轮 `send` 返回"的竞争：那时新的 `live.done` 是 `false`，不会被误撤。
+- **用户点「停止」的轮次不撤**：`stop` 只是 `abort()` 前端 fetch，`done` 事件到不了；而服务端**并不会因此取消这一轮**（`runTurn` 不监听客户端断开），它会跑完并落库。此时实时区是用户仅有的"我看到了什么"，撤掉就只剩一个突然出现的结果。
+
+最后一条是一个**已知缺口**而不是设计：停止之后前端不会再主动 `load()`，服务端稍后落库的结果要到下一次刷新/切项目才出现（§12 #18）。
+
+**为什么 `race_lane` 要包一层而不是把 lane 做成字段**：两条 lane 共用一个 SSE 连接，事件交错到达。如果 `text_delta` 直接带 `lane` 字段，`handleEvent` 每个普通事件的 `case` 都要多一个"这是哪条 lane"的分叉，而且 `/run` 路径也会被牵连。包成 `{type:'race_lane', lane, ev}` 之后，顶层只有一个 `case` 拆包，按 lane 分流到各自的列；内层的事件类型原封不动，和 `/run` 的 reducer 一行不差。
 
 **为什么用 `reduce` 式归约而不是很多个 `useState`**：一轮里有十几种事件交错到达，若每个事件改各自的 state，"这一轮结束了"这个事实就要在多处各设一次，漏一处输入框就永久锁死。归约成单个对象后，"结束"只是一个 `case`。
 
@@ -244,7 +321,7 @@ App
 
 **角色归属在服务端**。`ActivityCard` 只按事件类型查表：`plan.brief` → 产品经理，`plan.architecture` → 架构师，`validate` → 质检，文件工具 → 工程师（`mode === 'design'` 时 → 设计师）。前端不猜"这句话像谁说的"。
 
-**回放**只重建文本类消息：`user` → 用户气泡，`assistant/version` → 版本摘要，`assistant/text` → 文本气泡。`toActivity` 遇到 `intent` 这类只用于恢复上下文的事件返回 `null`，不渲染卡片。
+**回放**只重建文本类消息：`user` → 用户气泡，`assistant/version` → 版本摘要，`assistant/text` → 文本气泡。带 `guarded: true` 的文本气泡是虚线样式，标签由 `ChatPanel` 的 `guardTag(intent)` 给：有 `intent` → 「没动手 · <意图>」（门卫拦下的），没有 `intent` → 「没产出新版本」（空产出的，§11.10）。竞速多了两种：`assistant/race` → 「对比 A|B」卡（每条 lane 一行，出错的那行带 `is-error`，点按钮切到竞速面板），`assistant/race_pick` → 一行「vN 已采用竞速方案 X，后续生成以它为基线」。`toActivity` 遇到 `intent` 这类只用于恢复上下文的事件、以及 `event/race_lane` 返回 `null`，不渲染卡片。
 
 ## 10. 安全边界
 
@@ -354,6 +431,172 @@ App
 
 **没做**：署名条的"关闭 / 换位置"配置；发布记录表（见 §12）。
 
+#### §11.5 竞速：一条路由、一个流、第二把锁
+
+**背景**：同一句需求，模型一次只给一个答案；用户拿不准"想要哪种"时只能反复改 prompt 重跑，每次 10–50s。Atoms Race 的做法是并行出几个方案让用户选。这是 agent 能力的扩展，不是新页面。
+
+**约束**：(1) 不能调两次 `/run`——`/run` 的 `addVersion` 会推进 `current_version`，第二条 lane 跑完时项目就"已经是 B 了"，用户还没来得及看；(2) 两条 lane 必须从**同一份文件**起步，否则比的就不是方案差异而是起点差异；(3) 一条 lane 挂了不能拖死另一条；(4) 成本是双倍 token，这是产品事实不是 bug，要在开关上写明。
+
+**取舍**：
+
+| 决定 | 落点 | 为什么 |
+|---|---|---|
+| 新路由 `POST /race` + `POST /race/:n/pick`，不是前端并发两次 `/run` | `routes.mjs` | 约束 (1)。而且前端对齐两个独立 SSE 流的开始时间很脆：一条先到 `start`、另一条还在 409，UI 状态无法归约 |
+| 版本加 `lane` 列，`addLaneVersion` **不**动 `current_version` / `status` | `db.mjs` | 未选中的那条也是真实版本，可还原；`current_version` 只由 `pick` 推进 |
+| `pick` 复用 `restore` 的语义（`setCurrentVersion` + `seedWorkspace` 回主工作区），响应形状也对齐 `{project, version}` | `routes.mjs` | 下一轮 `/run` 以工作区为基线。不 seed 的话就是"采用了 B"却基于 A 的前身继续改 |
+| 第二把锁 `racing`（Set），与 `running` 互检 | `routes.mjs` | 两条 lane 共用一个请求、一个 `finally`，它只该清自己这把；但两把锁必须互相看见——`/run`、手动存版、`restore`、`DELETE`、`pick` 在竞速中都 409，`/race` 在普通生成中也 409 |
+| lane 目录 `<id>-race-a` / `<id>-race-b`，主工作区在竞速期间**不动** | `raceDir` | 约束 (2)：都从 `seedWorkspace(cwd, cur.files)` 起步；用户在竞速期间刷新页面，看到的仍是竞速前的版本 |
+| 门卫只判**一次**，不按 lane 包；`intent` 事件在顶层发 | `routes.mjs` | "该不该做"是 prompt 的属性，不是 lane 的属性。两条 lane 若各自问门卫，`temperature:0` 也可能给出不同答案 |
+| lane 内事件包一层 `{type:'race_lane', lane, ev}`，其余事件原样 | `routes.mjs` + `hooks.ts` | 一个流、一个 reducer：顶层只多一个 `case` 拆包，内层和 `/run` 一行不差（见 §9） |
+| 每条 lane 自 `catch`，`Promise.all` 永不 reject | `routes.mjs` | 约束 (3)。错误转成 `{error, files:{}}`，另一条照常落版本、`race_done` 照常发 |
+| `RacePanel` 复用 `PreviewPane` 的 `compact` 模式 | `RacePanel.tsx` | 不复制 sandbox / srcDoc / KV 那套安全模型——复制一份就是一个新的漂移点 |
+| 竞速 tab 只在项目**竞速过之后**才出现 | `App.tsx` `hasRace` | 没用过竞速的用户不该看到一个空面板 |
+| 「竞速」是发送键旁的**一次性**开关，发完自动关 | `ChatPanel.tsx` `raceMode` | 竞速是例外而非常态；忘关就是双倍账单 |
+
+**采用后被弹回预览**（上线前真浏览器抓到）：`App.tsx` 有个全局 effect——"`current_version` 变大且用户没在看旧版 → 切回预览"，本意是 agent 出了新版就带用户去看。`pick` 推进 `current_version` 后它照常触发，用户点「采用」就被弹出竞速面板——而此刻用户可能还想看没选的那个，或者反悔改选。修法和手动存版同一条：`pickLane` 在 `reload()` 之前先 `manualVersion.current = n`，全局 effect 见到"这个版本号是已知的"就跳过。规则是：**"出了新版本该去哪"由产生版本的那条路径决定，而不是让全局 effect 猜**。
+
+**否决**：前端并发两次 `/run`（见约束 1）；复用 `running` 锁（竞速的 `finally` 会把普通生成的锁清掉，反之亦然）；单独建 `races` 表（见 §3）；三条以上 lane（成本线性涨，且 A|B 并排在 1400 宽下已是下限）；竞速结果自动选"更好的"（没有可信的裁判，让模型评模型 = 多花一份 token 买一个猜测）；lane 摘要拼进 `buildHistory` 喂给下一轮（见 §12）。
+
+**验收**（全部在 `7d0ba7f`）：`npm run probe:race` 17 通过 / 0 失败 / 2 跳过（两条模型路线需网关）；`npm run e2e:race`（REST）33/33——lane 版本落为 `[1,A]` `[2,B]`，`current_version` 竞速后**仍为 0**，pick 后变 2；`npm run e2e:race-ui`（真 Chrome）47/47——开关、tab 出现、两列并排、采用后留在面板、回放卡。墙钟 **11.6s** 对两条 lane 耗时之和 **21.4s**（A 10.8s / B 10.5s）：并行是真的。
+
+**没做**：超过两条 lane；竞速结果进模型历史（§12 #17）；竞速中途取消单条 lane。
+
+#### §11.6 定位：选中元素 → `index.html` 的行号，纯函数、能说"不知道"
+
+**背景**：用户在预览里点选一个元素发起 design 轮，agent 拿到的是 `describe(el)` 产出的 `cssPath`（`body > div.app > button#go` 这种）。但用户自己看不到这个元素在源码哪一行——想手动改一下得全文搜。
+
+**约束**：(1) 必须**确定性**——同一个元素每次给同一个答案，否则用户不敢信；(2) 找不到时必须**明说**，猜一个行号比没有行号更伤信任；(3) 不动 server 端 `describe` 的协议——pick 消息的格式和 e2e 前缀的稳定性都依赖它；(4) 不引入解析器依赖。
+
+**取舍**：
+
+| 决定 | 落点 | 为什么 |
+|---|---|---|
+| 纯函数 `locateElement(files, picked)` → `{kind:'found', file, line, endLine, how}` 或 `{kind:'none', reason}` | `web/locate.ts` | 不调模型：模型定位慢（~1s）、不确定、还可能编一个行号出来。纯函数可被 `test-locate.mjs` 毫秒级穷举 |
+| 解析 `picked.path`（`cssPath` 字符串），不给 `describe` 加 `line` 字段 | `lastSegment` | 约束 (3)。`cssPath` 是 bootstrap 从真实 DOM 算的，已经含有 tag / `#id` / `.class` / `:nth-of-type`——信息够用。"不动 server 就少一处要同步的协议" |
+| 候选池 = 同 id 的标签，没 id 就同 tag 的标签；打分：id +8，class `2×命中数 + 全中再 +1`，tag +1，正文前 24 字 +1 | `scanOpenTags` + 打分 | 用 `cssPath` **最后一段**比对，因为父段可能已经对应不上（模板字符串、组件化生成）。`how` 字段把得分项拼成人话（"id + class"），chip 的 tooltip 直接显示，用户能判断可信度 |
+| 平局时且仅平局时用 `:nth-of-type(k)` 裁决，**不加分** | `locate.ts` | 见下文反转 |
+| 只有 tag 这一条证据 → `ambiguous`；同 id / 同 tag 在源码里一个都没有 → `script-rendered`；`index.html` 没有可定位的标签 → `no-markup` | `locate.ts` | 三种"不知道"各有各的提示文案。`ambiguous` 的意思是"同 tag 的标签源码里**有**，只是分不清是哪个"——和"脚本生成的"是不同的失败 |
+| 开标签扫描用手写栈：跳过注释、`<script>` / `<style>` 体、带引号的 `>`；不配对标 `-2`（不可信） | `scanOpenTags` | 正则匹配标签在属性含 `>` 时会断；DOM 解析器是依赖。手写栈 100 行以内，`VOID` 集合和自闭合都处理 |
+| 不用 `findLastIndex`，手写倒序循环 | `locate.ts` | 构建目标 es2022，`findLastIndex` 不在里面——不是风格问题，是会编译不过 |
+
+**`:nth-of-type` 为什么能用——以及它差点被禁掉**：直觉上 `:nth-of-type(k)` 是"依赖 DOM 结构的脆弱选择器"，手写的 CSS 里确实如此——多插一个兄弟元素序号就错了。`locate.ts` 的第一版按这个直觉写了"绝不用 `:nth-of-type`"，结果是同 tag 的裸 `<div>` 永远 `ambiguous`（没有 id、没有 class、没有文本，只剩序号这一条证据）。漏算的事实是：**bootstrap 的 `cssPath` 只在同类兄弟 > 1 时才写 `:nth-of-type(k)`**（`if (same > 1) sel += ':nth-of-type(' + idx + ')'`），所以这里的 `k` 不是"作者对结构的描述"，而是程序从真实 DOM **数出来**的精确序号——和用户手写选择器里的 `nth-of-type` 不是一个东西。第一版把两者混为一谈了。
+
+但只核 `k` 不够：两个不同容器里"各自的第 2 个"会同时命中。所以代码里的裁决是三个条件同时成立——**父段也对得上**（`body` 则要求父索引为根 `-1`；否则父的 tag / id / class 必须匹配）、该候选恰好是父下第 `k` 个同类兄弟、筛完**只剩一个**——才采信。它只在平局时启用、**不加分**：加分的话一条精确的序号会和"有没有 id"抢权重，那不是同一个量级的信息；没有 class / id / 文本证据的裸 `<div>` 仍然不会靠序号定位。这段推理现在写在 `locate.ts` 平局裁决处的注释里。
+
+**UI**：`App.tsx` 用 `useMemo(() => locateElement(files, picked))`，不存状态——定位是 `files` 和 `picked` 的派生值。找到：chip 变成按钮「`index.html:42 ↘`」，点了 `setJumpTo({file, line})` 并切到代码视图；没找到：chip 是灰的，tooltip 写明原因（"脚本生成的元素 · 源码在 app.js" / "匹配到多处 · 未定位" / "没有可定位的 HTML"）。`CodeView` 的 `focusLine` 每次跳转传**新对象**（按引用触发 effect），effect 会强制退出编辑模式——`data-line` 锚点只在只读 `<pre>` 里有；高亮 1.6s 后自动熄灭。
+
+**否决**：给 agent 加 `read` 工具让它自己报行号（agent 可能不报、报错、或改用别的路径）；查 CSS 规则、映射 JS 生成的 DOM（范围蔓延——`script-rendered` 就够了）；改 `describe` 协议加 `line` 字段（见约束 3）；用 `node --check` 之类跑一遍 HTML 找行（校验器回答的是"能不能跑"，不是"第几行是什么"）。
+
+**验收**：`npm run test:locate` 17/17（纯函数：id 命中、class 打分、平局 `ambiguous`、`nth-of-type` 裁决正反例、父段不匹配拒绝、注释内标签跳过、属性含 `>` 不截断、`script-rendered` / `no-markup`）；`npm run e2e:locate` 24/24（真 Chrome，经 CDP 子 target 进沙箱 iframe 点元素 → chip 显示行号 → 点击跳转 → 高亮行可见；`app.js` 动态生成的元素 chip 显示"脚本生成"且**不**显示行号）。
+
+**没做**：`styles.css` / `app.js` 里的定位；JS 生成 DOM → 源码行；模板字符串里带 `>` 的属性。
+
+#### §11.7 浏览器 e2e 的 CDP 传输层：一份 `scripts/lib/cdp.mjs`
+
+**背景**：定位和竞速 UI 都要"真浏览器"验收——定位要进沙箱 iframe 点元素，竞速要看两列并排。此前 `e2e-browser` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` 每个脚本各抄一份"起 headless Chrome → 连 WebSocket → 发 CDP 命令"，五份代码五个坑各自踩一遍。
+
+**约束**：e2e 要能进 `sandbox="allow-scripts"` + `srcDoc` 的预览 iframe——**沙箱设计上就不让父页面碰它**（§10），所以不能用 `frame.contentDocument`，只能走 CDP 的子 target；e2e 失败不能留下垃圾（临时项目、Chrome 进程、user-data-dir）。
+
+**取舍**：
+
+| 决定 | 落点 | 为什么 |
+|---|---|---|
+| `launch({port, tag, base})` 一次性返回 `{evaluate, waitFor, inFrame, clickText, frameCount, navigate, send, close, …}` | `cdp.mjs` | 脚本只写"点什么、等什么"，不写连接细节 |
+| **先装 `onmessage` 再发第一个请求** | `cdp.mjs` | 反过来装的话第一个响应没人接，Promise 永不 resolve，脚本一个字不输出挂死 3 分钟到超时。**踩过**：`e2e-locate` 第一版把 `getFrameTree` 发在了装监听器之前 |
+| `onmessage` 回调整体 `try/catch` 并打 `${tag}: cdp handler error` | `cdp.mjs` | 回调里一个异常会让进程直接死，`finally` 被跳过 → 临时项目留在 DB 里。**踩过**：`e2e-locate` 第一版删变量时漏了一处引用，留下一个 `__e2e_locate__` 项目 |
+| `Target.setAutoAttach({autoAttach:true, waitForDebuggerOnStart:false, flatten:true})` + 对每个子 `sessionId` 发 `Runtime.enable` | `cdp.mjs` | 预览 iframe 是 opaque origin → OOPIF → 独立 target。主页面 `Runtime.enable` 只看得到初始 `about:blank` 的子上下文 |
+| `inFrame(expr)` 在**所有**活上下文里轮询求值，首个非抛错且为真的即命中 | `cdp.mjs` | 脚本不该关心"预览是第几个 frame" |
+| 上下文生命周期：`executionContextDestroyed` / `executionContextsCleared` / `detachedFromTarget` 时剔除；兜底用 `/Cannot find context/i` 标 `stale` | `cdp.mjs` | 导航后旧 `executionContextId` 失效，不剔除会一直对着死上下文求值 |
+| 用完即 `close()`（杀 Chrome、删 user-data-dir） | `cdp.mjs` | 约束里的"不留垃圾" |
+
+**否决**：Playwright / Puppeteer（两个都是几十 MB 的依赖树，本项目 Chrome 自带 CDP 就够，`WebSocket` 客户端 Node 22 原生有、不用装 `ws`）；每个脚本继续各抄一份（五个脚本五份坑，改一个连接细节要改五处）；用父页面 `iframe.contentWindow` 操作预览（被 `sandbox` 挡住，这正是 §10 的安全边界——e2e 不该绕过它）。
+
+**验收**：`e2e-locate` 24/24、`e2e-race-ui` 47/47 都跑在 `lib/cdp.mjs` 上；两者连的 Chrome 路径、窗口大小、轮询间隔一致。
+
+**没做**：早期五个脚本 + `shoot-docs.mjs` 仍内联（§12 #16）；没有做成 npm 包（两份消费者不够格）。
+
+#### §11.8 导出：一个 GET 路由，不是前端的 Blob
+
+**背景**：用户要"把这个应用下载下来，双击就能开"。产物本来就是单文件（CSS / JS 内联、SVG 转 data URI），差的只是一个响应头。
+
+**约束**：导出的 HTML 必须和预览**同一份渲染逻辑**——否则预览能跑、下载下来跑不通；不能加依赖（ZIP 库）；离线文件没有父窗口、没有 `/api`。
+
+**取舍**：
+
+| 决定 | 落点 | 为什么 |
+|---|---|---|
+| `GET /projects/:id/export?n=` 走 `renderApp(files, {mode:'export'})` | `routes.mjs` | 文件集 → 单文档的规则（内联 css/js、素材转 data URI、剥外链）全在 `renderApp`，预览 / 公开页 / 下载共用，不会分叉 |
+| `mode:'export'` 和 `'thumb'` 一样**不注入 bootstrap** | `routes.mjs` | bootstrap 的 KV 垫片靠 `postMessage` 找父窗口，离线文件没有父窗口。注入了只会多一段永远等不到回复的脚本 |
+| `Content-Disposition: attachment; filename="<slug>-v<n>.html"` | `routes.mjs` | 文件名由服务端定，用 `slug` 不用 `name`——`name` 可能是中文、带空格、带引号 |
+| 前端就是一个 `<a href=… download>` | `PublishDialog.tsx` | 不走 fetch + Blob：服务端已经定了文件名，前端再拼一份就是两处命名 |
+| 入口只在发布弹窗里、且发布状态 `ready` 时出现 | `PublishDialog.tsx` | 导出的是"可发布的那一版"；没过校验的版本不提供下载 |
+
+**否决**：ZIP（要新依赖；且用户要的是"双击能开"，ZIP 还得先解压）；单独写一个导出渲染器（一定会和预览漂移——这正是 `renderApp` 存在的理由）；前端 fetch + `URL.createObjectURL`（文件名要维护两处）；导出时把 KV 快照一起内联进去（导出的是**产物**不是用户数据：KV 是工作台里那个应用的业务数据，换个地方打开的文件该从空数据开始、用它自己的 `localStorage`；内联一份快照等于替用户决定了"初始数据是什么"）。
+
+**验收**：`npm run probe:export`——404 未知项目、404 无版本（`{error:'no version to export'}`）、`Content-Disposition: attachment; filename="<slug>-v<n>.html"`、`Content-Type: text/html`、外链 `styles.css` / `app.js` 已去掉、CSS 与 JS 已内联、`assets/*.svg` 改写为 data URI 且无残留相对路径、**不带** bootstrap（`var MODE =` 不出现）、不带署名条、`?n=1` 导出旧版内容且文件名跟版本走、导出不改 `current_version`。"`file://` 双击能开"是由"无外链 + 无 bootstrap"推出的，探针没有真的用 `file://` 打开它。
+
+**没做**：导出 ZIP；导出时把当前 KV 快照写进去；用浏览器 `file://` 实际打开导出文件的 e2e。
+
+#### §11.9 `buildHistory`：只认三种消息，其余一律不喂
+
+**背景**：竞速之前，`/run` 取历史是内联在路由里的。竞速要两条 lane 拿到**逐字相同**的历史，所以抽成 `buildHistory(projectId)`。多轮回放本身的修复在竞速之前就落了（`kind:'version'` 的摘要进 assistant 轮），这里只是抽函数，不是修 bug。
+
+**取舍**：`buildHistory` 只映射三类——`user` 消息、`assistant/version` 的 `summary`、`assistant/text` 的正文（含被门卫拦下的那条）；其余（`event/*`、`assistant/race`、`assistant/race_pick`、`assistant/race_lane`）一律丢掉，`.filter(m => m && m.content)` 去空。**为什么不做"全量回放"**：`event` 行是直播协议（`tool_start` 带的是抹过的参数、`validate` 是校验 JSON），模型不需要它们——`kind:'version'` 的摘要已经是"那一轮做了什么"的浓缩；回放 `guarded` 文本是必要的，否则模型不知道上一轮为什么没动手。**为什么竞速结果也丢了**：当时 `buildHistory` 还没有 `race` 这个概念，加一个分支是顺手的事——但**什么该进历史、以什么粒度进**是一个独立决定（用户选了 A，B 的存在要不要让模型知道？），不该在抽函数时顺手定。所以留空并记进 §12 #17。
+
+**否决**：把 `buildHistory` 放进 `kernel.mjs`（它是业务库的读法，不是 agent 的知识）；两条 lane 各自调一次（会多一次 DB 读，且没有理由让它们可能不一样）。
+
+**验收**：两条 lane 拿同一份历史这一点，由代码结构保证而不是由断言保证——`/race` 里 `await buildHistory(p.id)` 只调一次，结果对象原样传给两条 `runTurn`；`e2e:race` 钉住的是它看得到的部分：`assistant/race` 消息带 prompt 且恰好 2 条 lane、用户 prompt 只落盘一次（建项目时不写 user 消息）。多轮回放由 `npm run e2e:edit`（真浏览器）覆盖：edit 轮没有产品经理 / 架构师计划卡、有工程师和质检卡、刷新后回放一致——模型知道"这是接着上一版改"，靠的就是 `buildHistory` 把上一版的 `summary` 喂了回去。**没测的**：把历史截掉之后 `e2e:edit` 会不会红（即这条用例对 `buildHistory` 是否真的敏感）没有单独验证过。
+
+#### §11.10 空产出一轮：落库成一条"没产出"的气泡，而不是报错
+
+**背景**：`runTurn` 正常返回时可能一个文件都没写（模型收尾了但没调 `write`）。这时 `result.error` 是空的——它只在抛异常或工具越界时才有值。`c788211` 之前，`/run` 的这条分支只发一个 `no_version {error:'no files were produced'}` 事件，既不落库，前端归约器里也没有对应的 `case`。三件事叠起来的结果是**静默失败**：用户看到转圈结束、什么都没出现——没版本、没报错、刷新后连"我发过这句话"的痕迹都没有。这是一个由"服务端发了事件 + 前端没归约 + 没落库"三个各自合理的选择凑出来的 bug，单看任何一处都不像错的。
+
+**取舍**：三处一起改，但**不新增消息种类、不新增状态字段**。
+
+- 文案单一来源：`intent.mjs` 的 `noVersionReply(error)` 生成完整说明；落库的和实时发出去的是**同一个字符串**，所以刷新前后一字不差。
+- 落库形状复用门卫回复：`role:'assistant', kind:'text', content:{text, guarded:true}`，**不带 `intent`**。`ChatPanel` 渲染 `guarded` 气泡的那一行原样复用，带"没动手"的虚线样式。
+- SSE 事件 `no_version` 保留 `error` 字段（兼容字段，供脚本读原因），**新增 `text`**。
+- 归约器 `case 'no_version'`：`{...cur, text: ev.text, guarded: true, intent: undefined}`。`intent` 必须清——本轮前面已经收到过 `intent: 'edit'`，不清的话标签会渲染成「没动手 · 开始修改」（e2e 抓到的真 bug）。
+- 标签文案：`guardTag(intent)` 在 `intent` 为空时给「没产出新版本」，否则「没动手 · <意图>」。
+- 原因短句 `NO_FILES_REASON`（`intent.mjs`）只有一处定义：`noVersionReply` 的括号里、`/run` 的 `no_version.error`、竞速 lane 的 `error` 都取它。此前这三处各写各的，其中两处是英文内部话 `'no files were produced'`，而竞速那一处是直接显示给用户的。
+
+文案要说清两件事：**当前应用没被改坏**（不是回滚，是压根没动），以及**下一步做什么**（说清位置和目标，太长就拆开）。不写"模型没有调用工具"这类归因给用户——那是给我们自己看的。
+
+**否决**：
+
+- 红色错误卡——这不是错误，应用是好的；红色会让人以为要回滚。
+- 新增一个 `notice` 字段或新的消息 `kind`——渲染路径和回放路径都要多一条分支，而它和门卫回复的呈现完全一样。
+- 复用一个现成的 `Intent` 值：`unclear` 是在怪用户没说清（用户说得很清楚，是模型没动手）；`question` 把它标成问答，驴唇不对马嘴。所以选"没有 `intent`"而不是"某个 `intent`"。
+- 做一个假的 OpenAI 兼容端点、用 `ATOMS_GATEWAY_URL` 指过去，以便确定性地触发服务端这条分支来测——估过 20–60 分钟，要对上 pi 的流式协议；而这条分支只有 4 行、形状和门卫回复的落库（同文件、同一张表）一样。**没做**，改为在下面写清覆盖边界。
+
+**验收**（三层，边界如实）：
+
+1. **纯函数**：`npm run probe:intent` 里对 `noVersionReply('')` / `noVersionReply('模型没有调用任何工具')` / `noVersionReply()` 有 4 条断言（含「没有产出新版本」「当前应用没有变化」「换个说法」，且不出现 `undefined`、空括号）——24 通过 / 0 失败。
+2. **浏览器实时阶段**：`npm run e2e:no-version` 17/17，真 Chrome，**不调模型**。它把页面的 `fetch` 换成垫片，按 `intent` → `no_version` → `done` 回放 SSE。断言：虚线气泡出现、标签恰为「没产出新版本」、正文是服务端文案、没有红色错误卡、输入框恢复、收尾后实时区被撤、**页面上不残留这条气泡**、项目仍是 1 个版本。
+3. **服务端落库那 4 行没有自动化覆盖**。垫片不落库，所以"刷新后气泡还在"这一条没有被任何脚本证明过。它的风险低（与门卫回复的落库同形），但没测就是没测。**人工验收步骤**：真实使用中遇到一次空产出（服务端日志或 SSE 里出现 `no_version`）后，刷新工作台，确认虚线的「没产出新版本」气泡还在。
+
+**变异验证**：把 `load()` 里撤除 `live` 的那一行注掉，`e2e:no-version` 恰好红 2 条（「done 的 live 被撤」「气泡没有残留」，`count=1`），其余 15 条不变——说明这两条断言对 §11.11 的修复是敏感的，不是永远为真的装饰。
+
+#### §11.11 `live` 只在回放拉回来之后撤，且只撤已经 `done` 的
+
+**背景**：`live` 是"这一轮正在发生什么"的临时渲染，`messages` 是落库的回放。两者在流结束时**内容重叠**：活动卡、最终气泡两边各有一份。`c788211` 之前 `live` 从来不被撤除（`send` 初始化、归约器累加、`finally` 置 `done`，之后就没有人把它置空），所以每一轮结束后，那一轮的活动卡和气泡会**永久画两遍**——直到切换项目重挂载。这个 bug 比竞速、定位都早，87 项的浏览器套件也没抓到，因为那些断言都是"某元素**存在**"，没有一条数过"它只有一份"。
+
+**取舍**：撤除放在 `load()` 成功路径上，条件只有一个——`setLive((L) => (L?.done ? null : L))`。
+
+- **为什么是 `load()` 里而不是流结束时**：流关闭的那一刻，回放还没拉回来。实时区一撤、`messages` 还没更新，中间约有 400ms 的空白。放在 `load()` 的成功路径上，撤除与"回放到位"是同一次 React 提交，没有空窗。
+- **为什么只认 `done`**：`done` 是"流自然结束"的唯一证据——服务端只有落库之后才会发 `done` 并关流，所以 `done` 为真就意味着回放是完整的，`live` 可以安全让位。
+- **为什么不再加判断**：曾经考虑过在 `finally` 里加 `if (!abortRef.current) setLive(null)`——`finally` 里刚把 `abortRef.current` 置空，这个条件恒真，等于直接在 `finally` 里撤，又回到 400ms 空白。另一个担心是竞争：上一轮延迟的 `load()` 晚于新一轮的 `send` 返回。这时新的 `live.done` 是 `false`，不会被误撤——`done` 这一个条件已经覆盖了它。
+
+**用户点「停止」的轮次故意不撤**。`stop` 只是 `abort()` 前端的 fetch，`done` 事件到不了；而服务端**不会因此取消这一轮**——`clientGone(res)` 只接在门卫的分类调用上，`runTurn` 不接收任何 signal。它会跑完、落库、正常返回。此时实时区是用户仅有的"我刚才看到了什么"，撤掉就只剩一个突然冒出来的结果。这是一个有意的保守选择，但它留下一个缺口：前端不会再主动 `load()`，服务端稍后落库的结果要到下一次刷新或切项目才出现（§12 #18）。
+
+**否决**：在 `done` 事件里撤（400ms 空白）；在 `finally` 里撤（同上，外加和延迟 `load()` 的顺序不确定）；给 `live` 加一个 `replacedBy` 字段去和 `messages` 做关联（多一份状态，解决的是同一个问题）。
+
+**验收**：`npm run e2e:no-version` 里「收尾后 done 的 live 被撤」「气泡没有残留」两条。变异验证见 §11.10 末尾。**没测的**：真实的"实时 + 回放并存"没有被自动化复现过（垫片不落库，回放气泡恒为 0）；上面两条断言钉住的是它的**充分条件**——`load()` 返回后 `live` 为空。
+
+**为什么其它套件没红也没绿**：`e2e-browser` 87/87、`e2e-edit-turn` 10/10、`e2e-race-ui` 47/47 在这次修改前后结果相同。它们里有不少**计数**断言，但数的对象都不是"这一轮的实时区"——`.versions li.version`、`.race-lane`（两列）、控制台错误数；没有一条在轮次结束后断言 `.live-turn` 不存在，所以对"多画一遍"不敏感。要让它们也防这一类，得把"轮次结束后 `.live-turn` 不存在"加成通用收尾断言；**没加**，先记在这里。
+
+上面 §11.1–§11.11 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
+
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|
 | agent 的行为规范 | `kernel.mjs` 的 `SYSTEM_PROMPT` | 提示词是一段文本，不散落在路由里 |
@@ -365,6 +608,8 @@ App
 | 加一种角色的呈现 | `ActivityCard.tsx` 的 `TOOL_ROLE` / `STAGE_META` + CSS 一个 `--<role>` 令牌 | 归属规则在服务端，前端只查表 |
 | 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3） |
 | 换模型 | 环境变量（`DEEPSEEK_API_KEY` / `ATOMS_MODEL` / `ATOMS_GATEWAY_URL`） | `resolveProvider` 是唯一读凭据的地方 |
+| 改"选中元素 → 源码行"的定位规则（打分、候选池、`:nth-of-type` 裁决） | `web/locate.ts` | 纯函数，不碰 server、不碰模型；`describe()` 的协议不变，所以 pick 消息、bootstrap、e2e 前缀都不受影响。`test-locate.mjs` 17 项毫秒级跑完，改规则当场知道有没有退化（见 §11.6） |
+| 竞速 lane 的条数 | **不是单点**：`routes.mjs` 的 `RACE_LANES`、`RacePanel.tsx` 的 `LANES`、`hooks.ts` 的 `emptyRace`、`ChatPanel.tsx` 的 `RaceCard`、`types.ts` 的 `Lane` 联合类型 | 老实说：加一条 C 要改五处。当下只有两条、且成本随条数线性涨（§11.5），**没有为"未来可能三条"提前抽一个配置**——那会是一个带着预测的扩展点。真要加时，先把五处收敛到 `types.ts` 的 `Lane` + 一个 `LANES` 常量再动手 |
 
 ### 否决方案（每一行都认真考虑过）
 
@@ -385,6 +630,23 @@ App
 | 账号体系 | JWT / session | 笔试范围内没有多用户需求；引入后每一类接口都要加归属校验 | 单机单用户，信任模型写进 §10 |
 | 多 agent 协作 | 多个 pi session 互相传话 | pi 0.73 明确不做 sub-agents；编排层成本远高于收益 | 单会话 + 服务端逐条角色归属 |
 | Bash | 加上但加白名单 | 从"公网可输入"到"任意命令"只有一步；白名单很难写对 | 不提供，越界即判错 |
+| 竞速 | 前端并发调两次 `/run` | `/run` 的 `addVersion` 会推进 `current_version`，第二条 lane 跑完时项目已经"是 B 了"，用户还没来得及选；两条独立 SSE 流的开始时间也没法对齐 | 专用路由 `/race`，lane 版本走 `addLaneVersion` 不动 `current_version`，`pick` 才推进（§11.5） |
+| 竞速 | 复用 `running` 一把锁 | 竞速的 `finally` 会把普通生成的锁清掉，反之亦然——两条路径互相释放对方的锁 | 第二把 `racing`，与 `running` 互检，所有互斥入口同时查两把 |
+| 竞速 | 让模型评哪个 lane 更好，自动采用 | 没有可信的裁判；模型评模型 = 多花一份 token 买一个猜测，猜错还替用户做了决定 | 人选。面板并排、耗时可见、一键采用 |
+| 竞速 | 单独建 `races` / `race_lanes` 表 | lane 版本本身就是版本（可还原、可发布、有快照）；建表就要双写 `files`，而 `files` 是 400KB 级字段 | `versions.lane` 一个可空列（§3） |
+| 选中元素定位 | 给 agent 加 `read` 工具让它自己报行号 | 不确定（可能不报、报错、或改路径）；慢；而且用户要的是"现在就看到"，不是"下一轮回答里告诉我" | 纯函数 `locateElement`，找不到就明说（§11.6） |
+| 选中元素定位 | 改 `describe()` 协议，在 pick 消息里加 `line` 字段 | pick 消息进模型上下文、e2e 前缀也认它；为一个 UI chip 改一个进模型的协议，不值 | 解析已有的 `cssPath`——信息本来就够 |
+| 选中元素定位 | 查 CSS 规则 / 把 JS 生成的 DOM 映射回源码 | 范围蔓延；JS 生成的元素"源码在 `app.js`"这个提示已经够用 | 返回 `script-rendered`，chip 明说不猜 |
+| 浏览器 e2e | 每个脚本各抄一份"起 Chrome + 连 CDP" | 连接细节里的坑不会因为"下次注意"消失：写 `e2e-locate` 第一版时**先发请求后装 `onmessage`** 挂死 3 分钟、**回调里一个异常**杀掉进程并漏清临时项目——这两件都真实发生过；沙箱 iframe 是独立 target 这件事则是结构性的，不知道就是 `inFrame` 永远求值为 null | `scripts/lib/cdp.mjs` 一份传输层，坑固化成代码而不是注释里的"注意事项"（§11.7） |
+| 浏览器 e2e | Playwright / Puppeteer | 几十 MB 依赖树，换来的只是 Chrome 自带 CDP 的一个包装；Node 22 原生 `WebSocket` | 手写 120 行 `cdp.mjs` |
+| 浏览器 e2e | 从父页面用 `iframe.contentWindow` 操作预览 | 被 `sandbox` 挡住——这正是 §10 的安全边界，e2e 不该绕过它 | CDP `Target.setAutoAttach` 进子 target |
+| 导出 | ZIP 包 | 要新依赖；且用户要的是"双击能开"，ZIP 还得先解压；产物本来就是单文件 | 单 HTML + `Content-Disposition: attachment`（§11.8） |
+| 导出 | 单独写一个导出渲染器 | 一定会和预览漂移——`renderApp` 存在的理由就是"文件集 → 单文档"只写一遍 | `renderApp(…, {mode:'export'})`，只是不注入 bootstrap |
+| 导出 | 前端 `fetch` + `URL.createObjectURL` 下载 | 文件名要维护两处（服务端 `Content-Disposition` + 前端 `download` 属性） | 纯 `<a href download>`，文件名由服务端定 |
+| 导出 | 导出时把 KV 快照内联进去 | 导出的是产物不是用户数据：KV 是工作台里那个应用的业务数据，换个地方打开的文件该从空数据开始、用它自己的 `localStorage`；内联快照等于替用户决定了"初始数据是什么" | `mode:'export'` 不注入 bootstrap，KV 不进导出文件 |
+| 公开页署名 | 见 §11.4（带 class 的 div / iframe / 底部横幅 / 可关闭） | 见 §11.4 | shadow DOM + 宿主内联 `!important` |
+| 竞速历史 | 把两条 lane 的摘要拼进 `buildHistory` 喂下一轮 | "什么该进历史、以什么粒度进"是独立决定（用户选了 A，B 的存在要不要让模型知道？），不该在抽函数时顺手定；`kind:'race'` 消息本身已落盘，补一个分支随时可做 | `buildHistory` 只认 user / version / text 三类，竞速结果暂不回放（§12 #17） |
+| 竞速历史 | 两条 lane 各自调一次 `buildHistory` | 多一次 DB 读，且没理由让两条 lane 的历史**可能**不一样 | 竞速路由里 `await` 一次，结果对象传给两条 lane |
 
 ### 对标缺口与今晚的取舍
 
@@ -398,8 +660,9 @@ App
 | 两套皮肤 × 明暗 | — | **已做**（§11.3）：令牌 + 对比度闸门 |
 | 首页缩略图 | Atoms / Lovable | **已做**：iframe 实时渲染 `mode:'thumb'`（静态截图被否决，见 §12 #12） |
 | 发布页署名 | Atoms / Lovable | **已做**（§11.4）：shadow DOM + 宿主内联 `!important` |
-| 竞速模式（多方案择优） | Atoms Race | **做**：属于"agent 能力" |
-| 选中元素 → 源码行定位 | Atoms / Lovable | 未做：目前只把元素喂给 agent，由它自己找；要做需把 `cssPath` 映射回文件 + 行号 |
+| 竞速模式（多方案择优） | Atoms Race | **已做**（§11.5）：A / B 两条 lane 并行、一个 SSE 流、人选后 `pick`；成本双倍，开关上写明。REST 33/33、真浏览器 47/47 |
+| 选中元素 → 源码行定位 | Atoms / Lovable | **已做，且会诚实失败**（§11.6）：纯函数映射到 `index.html` 行号，chip 一键跳转高亮；脚本生成的元素 / 多处匹配 / 无标记三种情况**明说不定位**，绝不猜行号。只覆盖 `index.html` |
+| 下载单文件 HTML | Atoms / Lovable | **已做**（§11.8）：`GET /export`，与预览同一份渲染逻辑，不带 bootstrap |
 | 域名 / 下线 / GitHub 同步 | 三家都有 | 不做：依赖外部服务，部署由他人负责 |
 | 后端 / DB / 鉴权 / 支付生成 | 三家都有 | 不做：产物定位是静态页面 |
 | 账号、协作、评论 | Lovable / v0 | 不做：见 §10 |
@@ -421,7 +684,13 @@ App
 | 8 | 版本只存快照，无 diff | 看不出两版之间改了什么 | 对相邻快照做文本 diff，纯前端可做 |
 | 9 | 恢复只移动指针 | 恢复后若不继续对话，版本列表不体现"已恢复" | 可在 UI 上标记当前指针，不必建新版本 |
 | 10 | 一轮一个 session | 每轮重建 session 有固定开销 | 可接受：换来的是状态不串味 |
-| 11 | 上一轮失败原因刷新即丢 | `no_version` 与 `error` 只走直播，不落事件行 | 要么给它们也写一条 `assistant/error`，要么接受（瞬时错误不进对话流） |
+| 11 | 报错原因刷新即丢（**空产出已不再是这一条**） | `error` 只走直播，不落事件行。`no_version` 在 `c788211` 补了副本（§11.10），刷新后能看到"这一轮没产出" | 给 `error` 也写一条 `assistant/error`，或者接受（瞬时错误不进对话流） |
 | 12 | 缩略图靠 iframe 实时渲染 | 首页项目多时，同时渲染多个 iframe 有性能开销 | **决定保留**：静态 PNG 被否决——要无头浏览器、存版/发布时各生成一次、皮肤改了图不跟、且 glm 收不了图没法验收。项目数在几十以内时实时渲染可接受；真到上百个再做虚拟列表（只渲染视口内的卡片），仍比截图便宜 |
+| 13 | 竞速一轮 = 双倍 token，且没有配额护栏 | 用户连点几次竞速，账单是普通轮的两倍；网关限流时两条 lane 可能一条成功一条 429 | **决定接受**：这是产品事实，开关的 tooltip 和输入框占位都写明"消耗双倍 token"。要加护栏的话落在 `routes.mjs` 的 `/race` 入口——按项目或按天计数，超了 429；不建议在前端拦（刷新就绕过） |
+| 14 | 竞速 lane 的事件**全部落盘**，但回放时整组跳过 | `messages` 表里一轮竞速多几十行 `event/race_lane`（两条 lane 的工具卡都在），前端 `toActivity` 不认它们，只画 `assistant/race` 结果卡；刷新后看不到两条 lane 各自跑了什么工具 | 若要回放 lane 过程：`ChatPanel` 给 `RaceCard` 加一个可展开的活动列表，按 `lane` 分组读 `event/race_lane`——数据已经在，只差呈现。若要省空间：`/race` 的 `emitFor` 里只落 `tool_start`/`tool_end`/`validate`，和 #3 一起决定 |
+| 15 | 定位只覆盖 `index.html`，不映射 JS 生成的 DOM | 产物里由 `app.js` 动态创建的元素（列表项、弹层）选中后 chip 显示"脚本生成的元素 · 源码在 `app.js`"，**没有行号**；`styles.css` 里的规则也定位不到 | 映射 JS 生成 DOM → 源码行被否决为范围蔓延（§11.6）。真要做：`locate.ts` 加一个 `app.js` 的 `insertAdjacentHTML` / `createElement` 调用点索引，仍是纯函数 |
+| 16 | 早期浏览器 e2e 脚本未迁到 `scripts/lib/cdp.mjs` | `e2e-browser` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` / `shoot-docs` 各自内联一份 CDP 连接，§11.7 记的三个坑（先发请求后装回调、回调异常杀进程、子 target）在它们里**仍然存在**；改一处连接细节要改六处 | 迁移是机械活：每个脚本把"起 Chrome + WebSocket + 消息分发"换成 `launch({port, tag})`，断言部分不动。迁完才能把那三处防御从"每个脚本记得写"变成"传输层保证" |
+| 17 | 竞速结果不进模型历史 | `buildHistory` 只认 user / `version` / `text` 三类，`kind:'race'` / `race_pick` / `race_lane` 全部丢弃。后果：用户选了 A 之后下一轮 `/run`，模型**不知道 B 曾存在、也不知道这一版来自竞速**——它只看到 `pick` 之后 `current_version` 对应的文件。目前无害（`pick` 不写 `kind:'version'`，但下一轮 agent 以工作区为准），但模型无法引用"另一个方案里那个布局" | `routes.mjs` 的 `buildHistory` 加一个分支：`assistant/race` → 把两条 lane 的 `summary` 以 `[方案 A] … / [方案 B] …` 拼成一条 assistant 文本，`race_pick` → `（已采用 A）`。**要先决定粒度**（§11.9），不要顺手加 |
+| 18 | 点「停止」之后，服务端这一轮的结果要刷新才看得到 | `stop` 只中断前端 fetch；`runTurn` 不接收 signal，会跑完并落库。前端因为没有 `done` 事件，既不撤 `live` 也不再 `load()`——实时区停在被打断的那一刻，而服务端稍后写入的新版本、新消息要到刷新或切项目才出现。用户以为"停了就没改"，实际可能已经改了 | 两个方向，选一个：(a) 服务端真取消——`res.on('close')` 时调 `await session.abort()`（pi 0.73 的 `AgentSession.abort()`："Abort current operation and wait for agent to become idle"；注意 `prompt(text, options)` 的 `PromptOptions` **没有** `signal` 字段，别往那儿传），中断时**不落库**；`session` 目前建在 `runTurn` 内部，要先把 abort 通道从路由传进去。(b) 前端不取消、只转后台——`stop` 之后保留 `live` 并轮询 `GET /api/projects/:id` 的 `status`，回到 `idle` 时 `load()`。(b) 改动小且不改语义，但"停止"这个名字就在说谎，按钮文案得改成"收起"；(a) 诚实但要处理"写到一半的文件"（临时工作区让这件事可控）。**没做**，因为两条都要改语义，不适合半夜顺手加 |
 
 其中 **#2** 值得单独说：这是目前最可能被真实使用撞到的限制。现在的项目对话都不长，所以没有暴露；一旦有人在一个项目里聊上几十轮，每轮都会把整段历史重新发给模型。修起来很简单，但窗口大小需要实测——窗口太小，agent 会忘记自己三轮前定的架构。

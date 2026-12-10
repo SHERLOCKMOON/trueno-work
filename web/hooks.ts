@@ -167,7 +167,7 @@ export function useProject(id: string | null) {
     } finally {
       abortRef.current = null;
       setProject((p) => (p ? { ...p, status: 'idle' } : p));
-      // 流结束：把 live 折叠成一条 assistant 消息，重新拉取保证和 DB 一致
+      // 流已关闭：标记 done。live 不在这里撤——撤的动作归 load()（见上），要等服务端落库的消息拉回来才能换。
       setLive((L) => (L ? { ...L, done: true } : L));
       setTimeout(() => void load(), 400);
     }

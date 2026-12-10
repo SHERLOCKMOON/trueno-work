@@ -84,10 +84,12 @@ try {
   check(!cards.some((x) => /error/i.test(x)), '没有红色错误卡', JSON.stringify(cards));
   // 此刻不查转圈：done 帧还没到，进行中的转圈是正确行为。"没有残留"放到收尾之后断言。
 
-  // 收尾：done 之后 finally 把 live 折叠、400ms 后 load()。此后 live-turn 消失是预期的（回放消息由 DB 决定，这一跳被垫片截了）。
+  // 收尾：done 之后 finally 置 done、400ms 后 load() 把 done 的 live 撤掉（重复渲染的修复点：撤之前每轮的活动卡/气泡会在列表里画两遍）。
+  // 垫片不落库，所以这里的回放气泡是 0 个——真服务端会是 1 个（上面已断言它出现过，所以 0 表示"撤掉了"而不是"没出现过"）。
   check(await waitFor(`document.querySelector('.btn-stop') === null && document.querySelector('.btn-send') !== null`, 10000), '轮次收尾：停止按钮消失、发送按钮回来');
   check(await waitFor(`document.querySelector('.composer textarea') !== null && !document.querySelector('.composer textarea').disabled`, 3000), '输入框恢复可用');
-  check(await waitFor(`document.querySelector('.live-turn') === null && document.querySelector('.thinking') === null`, 8000), '收尾后 live 区折叠、没有残留的转圈');
+  check(await waitFor(`document.querySelector('.live-turn') === null && document.querySelector('.thinking') === null`, 8000), '收尾后 done 的 live 被撤（否则每轮实时区与回放画两遍）、没有残留的转圈');
+  check((await evaluate(`[...document.querySelectorAll('.bubble.guarded')].filter((b) => b.textContent.includes('这一轮没有产出新版本')).length`)) === 0, '空产出气泡没有残留在页面上', 'count=' + (await evaluate(`document.querySelectorAll('.bubble.guarded').length`)));
   check((await evaluate(`window.__nv.hit`)) === 1, '垫片只拦到这一次 /run（没有重试风暴）', 'hit=' + (await evaluate(`window.__nv.hit`)));
 
   // 应用没被动过：版本列表仍是 1 个版本、预览还是种下去的内容。
