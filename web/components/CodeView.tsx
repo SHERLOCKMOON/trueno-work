@@ -1,4 +1,4 @@
-// web/components/CodeView.tsx — 中栏「代码」视图：文件 tab + 代码阅读 + 在线编辑存版本。
+// web/components/CodeView.tsx — 中栏「代码」视图：工程文件树 + 代码阅读 + 在线编辑存版本 + 下载 ZIP。
 //
 // 为什么现在可以在线编辑（之前只读）：之前担心"用户手改、agent 下一轮覆盖或冲突"。解法不是禁止手改，
 // 而是把边界说清楚：手改存成一个新的版本快照，agent 下一轮以它为基线（服务端 seedWorkspace 回写工作区）；
@@ -22,7 +22,7 @@ export function fileLang(name: string) {
   return LANG[name] ?? KIND[name.split('.').pop()?.toLowerCase() ?? ''] ?? name.split('.').pop()?.toUpperCase() ?? '?';
 }
 
-/** 文件按"入口 → 样式 → 逻辑 → 素材 → 其它"排，和 agent 写的顺序一致 */
+/** 文件按"入口 → 样式 → 逻辑 → 其它 → 素材"排，和 agent 写的顺序一致（入口三件套以外的文件不多，排在素材前面） */
 export function sortFiles(files: Files) {
   const names = Object.keys(files);
   const assets = names.filter((n) => n.startsWith('assets/')).sort();
@@ -34,8 +34,94 @@ function esc(s: string) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function CodeView({ projectId, files, validation, initial, focusLine, editable, onSaved, onSaveError }: {
+/** 树的一行：要么是目录（可展开，key = 目录路径），要么是文件（key = 文件路径）。 */
+type TreeNode = { dir: true; key: string; label: string; depth: number; children: TreeNode[] } | { dir: false; key: string; label: string; depth: number };
+
+/**
+ * 把扁平的文件路径列表变成树。只认 "/" 分隔——服务端 isAppFile 只放行 index.html/styles.css/app.js 和 assets/<name>.svg，
+ * 所以现实里就是"根目录三个文件 + assets/ 一层"，但这里不写死层数：历史版本里存过什么就按什么显示。
+ * 顺序不在这一层决定：入参已经是 sortFiles 的结果。目录节点在第一次遇到它下面的文件时才创建，
+ * 位置就是那个文件在入参里的位置——所以 assets/ 落在 sortFiles 放它的地方（素材在最后），
+ * 根目录第一眼看到的是 index.html。这里不做任何排序。
+ * 以前这里对文件再按字母排一次，结果根目录显示成 app.js/index.html/styles.css——和 sortFiles 定的
+ * "入口 → 样式 → 逻辑"相反，也和 ZIP 里 README 的叙述对不上。同一件事在两个地方下结论，必有一处是错的。
+ */
+export function buildTree(names: string[]): TreeNode[] {
+  const root: TreeNode[] = [];
+  const dirs = new Map<string, Extract<TreeNode, { dir: true }>>();
+  for (const name of names) {
+    const parts = name.split('/');
+    let children = root;
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      let dir = dirs.get(prefix);
+      if (!dir) {
+        dir = { dir: true, key: prefix, label: seg, depth: i, children: [] };
+        dirs.set(prefix, dir);
+        children.push(dir);
+      }
+      children = dir.children;
+    }
+    children.push({ dir: false, key: name, label: parts[parts.length - 1], depth: parts.length - 1 });
+  }
+  return root;
+}
+
+/**
+ * 树的渲染 + 展开/折叠。文件行的 class 沿用 file-tab（含 active/dirty）：
+ * 它语义上就是"切换文件的那一行"，只是从平铺变成了树形——e2e 里按 .file-tab 找的断言因此不用改。
+ * 目录默认展开：这个工程一共就 4~6 个文件，折叠起来只会让人多点一下，没有"收起噪音"的收益。
+ */
+function TreeRow({ node, active, dirtyNames, files, drafts, open, toggle, pick }: {
+  node: TreeNode; active: string; dirtyNames: string[]; files: Files; drafts: Files;
+  open: Set<string>; toggle: (key: string) => void; pick: (name: string) => void;
+}) {
+  if (node.dir) {
+    const isOpen = open.has(node.key);
+    return (
+      <>
+        <button
+          className={`tree-dir ${isOpen ? 'open' : ''}`}
+          role="treeitem"
+          aria-expanded={isOpen}
+          data-depth={node.depth}
+          onClick={() => toggle(node.key)}
+          title={node.key}
+        >
+          <span className="tree-caret" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+          <span className="lang lang-dir">DIR</span>
+          {node.label}
+        </button>
+        {isOpen && node.children.map((c) => (
+          <TreeRow key={c.key} node={c} active={active} dirtyNames={dirtyNames} files={files} drafts={drafts} open={open} toggle={toggle} pick={pick} />
+        ))}
+      </>
+    );
+  }
+  const name = node.key;
+  return (
+    <button
+      className={`file-tab ${name === active ? 'active' : ''} ${dirtyNames.includes(name) ? 'dirty' : ''}`}
+      role="treeitem"
+      aria-selected={name === active}
+      data-depth={node.depth}
+      onClick={() => pick(name)}
+      title={name}
+    >
+      <span className={`lang lang-${fileLang(name).toLowerCase()}`}>{fileLang(name)}</span>
+      <span className="tree-name">{node.label}</span>
+      {dirtyNames.includes(name) && <span className="ce-dot" aria-label="未保存" />}
+      <span className="size">{((drafts[name] ?? files[name]).length / 1024).toFixed(1)}K</span>
+    </button>
+  );
+}
+
+export function CodeView({ projectId, version, files, validation, initial, focusLine, editable, onSaved, onSaveError }: {
   projectId: string;
+  /** 正在看的版本号：下载 ZIP 用。看历史时是历史版本号，不是 current_version。 */
+  version: number;
   files: Files;
   validation: Validation | null;
   initial?: string;
@@ -51,6 +137,13 @@ export function CodeView({ projectId, files, validation, initial, focusLine, edi
   onSaveError?: (message: string) => void;
 }) {
   const names = sortFiles(files);
+  // 展开的目录集合。目录被删掉后集合里可能留着失效的 key，无害：buildTree 不会再产出它。
+  const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set(['assets']));
+  const toggleDir = (key: string) => setOpenDirs((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
   const [active, setActive] = useState(initial ?? names[0] ?? '');
   // 文件集合变了（新一轮生成）而当前 tab 已不存在 → 回到入口文件，而不是显示空白。
   // 只依赖文件集合、故意不依赖 active：active 自己变的时候不需要再跑一遍。
@@ -146,19 +239,25 @@ export function CodeView({ projectId, files, validation, initial, focusLine, edi
 
   return (
     <section className="stage-code">
+      {/* 左：工程文件树。竖栏而不是顶部一行 tab——用户要的是"能看出这是个工程文件夹"，
+          顶部一行在文件多时会把右侧工具栏挤走，也表达不出 assets/ 的层级。 */}
+      <aside className="file-tabs file-tree" role="tree" aria-label="工程文件">
+        <div className="tree-root" aria-hidden="true">工程文件</div>
+        {names.length === 0 && <span className="muted">暂无文件</span>}
+        {buildTree(names).map((node) => (
+          <TreeRow key={node.key} node={node} active={active} dirtyNames={dirtyNames} files={files} drafts={drafts} open={openDirs} toggle={toggleDir} pick={setActive} />
+        ))}
+      </aside>
+      {/* 右：工具栏 + 校验 + 代码。min-width:0 让长代码行在这里滚，而不是把整栏撑宽。 */}
+      <div className="code-main">
       <header className="code-head">
-        <div className="file-tabs">
-          {names.map((n) => (
-            <button key={n} className={`file-tab ${n === active ? 'active' : ''} ${dirtyNames.includes(n) ? 'dirty' : ''}`} onClick={() => setActive(n)} title={n}>
-              <span className={`lang lang-${fileLang(n).toLowerCase()}`}>{fileLang(n)}</span>
-              {n}
-              {dirtyNames.includes(n) && <span className="ce-dot" aria-label="未保存" />}
-              <span className="size">{((drafts[n] ?? files[n]).length / 1024).toFixed(1)}K</span>
-            </button>
-          ))}
-          {names.length === 0 && <span className="muted">暂无文件</span>}
-        </div>
         <div className="ce-bar">
+          {/* 没有版本就没有可导出的东西：不门住的话浏览器会把 404 的 JSON 存成 "<slug>-v0.zip"。 */}
+          {version > 0 && (
+            <a className="btn-ghost small" href={`/api/projects/${projectId}/export.zip?n=${version}`} download title="下载整个工程的源码 ZIP（index.html / styles.css / app.js / assets）">
+              下载 ZIP
+            </a>
+          )}
           {editable && !editing && !anyDirty && <button className="btn-ghost small" onClick={() => setEditing(true)} disabled={!code}>编辑</button>}
           {(editing || anyDirty) && (
             <>
@@ -189,6 +288,7 @@ export function CodeView({ projectId, files, validation, initial, focusLine, edi
           </code>
         </pre>
       )}
+      </div>
     </section>
   );
 }

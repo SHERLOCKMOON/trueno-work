@@ -1,6 +1,7 @@
-// scripts/probe-export.mjs — 「下载 HTML」契约探针（纯 REST，不调模型）。
-// 证：导出的是一个**自包含**单文档（css/js/素材内联、不引用外链、不带工作台垫片），
-//     文件名由服务端定、未知项目/无版本 404、?n= 钉旧版、导出不改变 current_version。
+// scripts/probe-export.mjs — 「下载 HTML / 下载 ZIP」两个导出端点的契约探针（纯 REST，不调模型）。
+// 证：HTML 导出的是一个**自包含**单文档（css/js/素材内联、不引用外链、不带工作台垫片）；
+//     ZIP 端点返回 application/zip、附件文件名、按 EOCD 走一遍是合法的 zip（zip 容器本身的逐字段校验在 probe-zip）；
+//     文件名由服务端定、未知项目/无版本 404、?n= 钉旧版、两种导出都不改变 current_version。
 // 用法：node scripts/probe-export.mjs [baseUrl]   （默认 http://localhost:8787）
 const BASE = process.argv[2] || 'http://localhost:8787';
 const results = [];
@@ -45,6 +46,75 @@ try {
   check(/-v1\.html/.test(old.headers.get('content-disposition') || ''), '文件名跟版本走', old.headers.get('content-disposition'));
   const after = (await j('GET', `/api/projects/${projId}`)).body.project.current_version;
   check(after === 2, '导出不改 current_version', String(after));
+
+  // ================= ZIP 导出 =================
+  // 这里故意不 import server/zip.mjs 来解析：直接按 EOCD → 中央目录读，是独立于被测代码的第二份实现。
+  // zipEntries 返回 { name → Buffer }（跳过目录条目）。
+  function zipEntries(buf) {
+    const eocd = buf.length - 22;
+    if (buf.readUInt32LE(eocd) !== 0x06054b50) throw new Error('no EOCD');
+    const count = buf.readUInt16LE(eocd + 10), csize = buf.readUInt32LE(eocd + 12), coff = buf.readUInt32LE(eocd + 16);
+    if (coff + csize !== eocd) throw new Error(`central dir does not end at EOCD: ${coff}+${csize} != ${eocd}`);
+    const out = {};
+    let o = coff;
+    for (let i = 0; i < count; i++) {
+      if (buf.readUInt32LE(o) !== 0x02014b50) throw new Error(`bad central sig @${o}`);
+      const crc = buf.readUInt32LE(o + 16), size = buf.readUInt32LE(o + 24);
+      const flags = buf.readUInt16LE(o + 8), n = buf.readUInt16LE(o + 28), x = buf.readUInt16LE(o + 30), c = buf.readUInt16LE(o + 32);
+      const loff = buf.readUInt32LE(o + 42);
+      const name = buf.subarray(o + 46, o + 46 + n).toString('utf8');
+      o += 46 + n + x + c;
+      if (name.endsWith('/')) continue;
+      // 数据段在本地头之后；本地头的名字长度要以本地头自己为准（规范允许与中央目录不同）。
+      const ln = buf.readUInt16LE(loff + 26), lx = buf.readUInt16LE(loff + 28);
+      const data = buf.subarray(loff + 30 + ln + lx, loff + 30 + ln + lx + size);
+      if (buf.readUInt32LE(loff) !== 0x04034b50) throw new Error(`bad local sig for ${name}`);
+      if (!(flags & 0x0800)) throw new Error(`missing UTF-8 flag on ${name}`);
+      let h = ~0;
+      for (const b of data) { h ^= b; for (let k = 0; k < 8; k++) h = (h >>> 1) ^ (0xedb88320 & -(h & 1)); }
+      if ((~h >>> 0) !== crc) throw new Error(`crc mismatch on ${name}`);
+      out[name] = data;
+    }
+    if (o !== eocd) throw new Error(`central dir walk ended @${o} != ${eocd}`);
+    return out;
+  }
+
+  const z = await fetch(`${BASE}/api/projects/${projId}/export.zip?n=1`);
+  check(z.status === 200, 'export.zip 200', String(z.status));
+  const zbuf = Buffer.from(await z.arrayBuffer());
+  const zcd = z.headers.get('content-disposition') || '';
+  check(/^attachment; filename="[\w-]+-v1\.zip"$/.test(zcd), 'Content-Disposition attachment + slug-v1.zip', zcd);
+  check((z.headers.get('content-type') || '').startsWith('application/zip'), 'Content-Type application/zip', z.headers.get('content-type'));
+  let zres = null;
+  try { zres = zipEntries(zbuf); } catch (e) { check(false, 'zip 结构可解析（EOCD/中央目录/本地头/CRC）', e.message); }
+  if (zres) {
+    const names = Object.keys(zres);
+    check(names.length === 7, 'v1 包内 7 个文件：3 源码 + 2 素材 + README.md + app.html', names.join(', '));
+    check(names.every((n) => n.startsWith(`${slug}-v1/`)), '所有条目在 <slug>-v1/ 顶层目录下', names[0]);
+    check(names.filter((n) => n.includes('/assets/')).length === 2, 'assets/ 子目录结构保留', '');
+    check(zres[`${slug}-v1/index.html`]?.toString() === HTML, 'index.html 原样（未被内联改写）');
+    check(zres[`${slug}-v1/styles.css`]?.toString() === CSS, 'styles.css 原样');
+    check(zres[`${slug}-v1/app.js`]?.toString() === JS, 'app.js 原样');
+    check(zres[`${slug}-v1/assets/logo.svg`]?.toString().includes('<svg'), 'assets/logo.svg 原样');
+    const readme = zres[`${slug}-v1/README.md`]?.toString('utf8') || '';
+    check(/TruenoWork/.test(readme) && /index\.html/.test(readme) && /app\.html/.test(readme), 'README.md 说明了怎么用');
+    const single = zres[`${slug}-v1/app.html`]?.toString('utf8') || '';
+    check(/data:image\/svg\+xml/.test(single) && !/<link[^>]+styles\.css/i.test(single), 'app.html 是自包含单文件版');
+    check(zipEntries(zbuf) && Object.keys(zipEntries(zbuf)).every((n) => !/(^|\/)\.\.(\/|$)/.test(n)), '没有路径穿越条目', '');
+    // 与单文件导出路由同一份渲染：app.html 应与 /export 逐字节相同（一个渲染规则，两个出口）
+    const singleRoute = await (await fetch(`${BASE}/api/projects/${projId}/export?n=1`)).text();
+    check(single === singleRoute, 'app.html 与 /export 单文件导出逐字节相同', `${single.length} vs ${singleRoute.length}`);
+  }
+  const zcur = await fetch(`${BASE}/api/projects/${projId}/export.zip`);
+  const zcurNames = Object.keys(zipEntries(Buffer.from(await zcur.arrayBuffer())));
+  check(zcur.status === 200 && zcurNames.every((n) => n.startsWith(`${slug}-v2/`)) && zcurNames.length === 5, '不带 ?n= 导出当前版（v2：3 源码 + README + app.html）', `${zcur.status} ${zcurNames.length}`);
+  check(/-v2\.zip/.test(zcur.headers.get('content-disposition') || ''), 'ZIP 文件名跟版本走', zcur.headers.get('content-disposition'));
+  const z404 = await fetch(`${BASE}/api/projects/${projId}/export.zip?n=99`);
+  check(z404.status === 404, 'ZIP ?n=不存在的版本 404', String(z404.status));
+  const zNone = await fetch(`${BASE}/api/projects/nope__xyz/export.zip`);
+  check(zNone.status === 404, 'ZIP 未知项目 404', String(zNone.status));
+  const afterZip = (await j('GET', `/api/projects/${projId}`)).body.project.current_version;
+  check(afterZip === 2, 'ZIP 导出不改 current_version', String(afterZip));
 
   // ---- 边界 ----
   const none = await fetch(`${BASE}/api/projects/nope__xyz/export`);

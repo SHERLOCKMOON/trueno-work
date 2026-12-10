@@ -31,6 +31,33 @@
 .file-tab.dirty .size { color: var(--warn); }
 .ce-hint { font-size: 11px; color: var(--ink-3); padding-right: 8px; }
 
+/* 工程文件树：左侧竖栏 + 右侧（工具栏 + 代码）。
+ * 树覆盖 .file-tabs 的横向排布（styles.css 里它是顶部一行 tab），改成竖向；
+ * 文件行的 class 仍叫 .file-tab——"切换文件的那一行"这个语义没变，active/dirty 规则沿用。
+ * 选中态用左侧 accent 竖线而不是 tab 的底部边线：竖栏里"底部边线"没有方向含义。 */
+.file-tree { flex-direction: column; flex: 0 0 auto; width: 208px; overflow: auto; padding: 8px 0 12px; border-bottom: 0; border-right: 1px solid var(--line); background: var(--panel); }
+.tree-root { padding: 2px 12px 6px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); user-select: none; }
+.file-tree .file-tab, .file-tree .tree-dir { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 10px 5px 0; font-size: 12px; color: var(--ink-2); border: 0; border-left: 2px solid transparent; border-bottom: 0; white-space: nowrap; text-align: left; background: transparent; }
+.file-tree .file-tab:hover, .file-tree .tree-dir:hover { background: var(--hover); }
+.file-tree .file-tab.active { color: var(--ink); border-bottom-color: transparent; border-left-color: var(--accent); background: var(--hover); font-weight: 600; }
+.file-tree .tree-dir { font-weight: 600; }
+.file-tree .tree-dir.open { color: var(--ink); }
+/* 缩进按层级算，写在这里而不是 TSX 的内联 style：样式只在样式表里出现，对比度闸门（scripts/check-contrast.mjs）也只扫这个目录。
+ * 目录行比文件行少缩一级：目录的名字本身就是下一层文件的"标题"，两者左对齐会让人分不出父子。
+ * CSS 没法把 data-* 属性的值当数字参与 calc（attr() 带类型参数的写法浏览器支持还太新），所以按层级逐条写。
+ * 现实里只有两层：根目录（depth 0）和 assets/ 里（depth 1）。更深的路径仍会渲染，只是停在第二层的缩进。 */
+.file-tree .file-tab[data-depth] { padding-left: 24px; }
+.file-tree .tree-dir[data-depth] { padding-left: 8px; }
+.file-tree .file-tab[data-depth="1"] { padding-left: 38px; }
+.file-tree .tree-dir[data-depth="1"] { padding-left: 22px; }
+.tree-caret { display: inline-block; width: 10px; font-size: 10px; color: var(--ink-3); }
+/* min-width:0 不能省：flex 子项的 min-width 默认是 auto，长文件名会把 208px 的窄栏撑宽，而不是显示省略号 */
+.tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-tree .size { margin-left: auto; }
+.lang-dir { background: transparent; color: var(--ink-3); border: 1px solid var(--line-strong); }
+.code-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.code-main .code-head { justify-content: flex-end; }
+
 /* 只读态的提示条：告诉用户为什么现在不能改（看历史版本 / agent 正在写），而不是把按钮灰掉了事 */
 .ce-locked { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: var(--hover); border-bottom: 1px solid var(--line); }
 

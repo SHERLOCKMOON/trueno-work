@@ -44,10 +44,13 @@ export function PublishDialog({ projectId, version, onClose }: Props) {
               <button className="btn-primary" onClick={copy}>{copied ? '已复制' : '复制'}</button>
             </div>
             <a className="link" href={state.url} target="_blank" rel="noreferrer">在新标签打开 →</a>
-            {/* 纯 <a download>，不走 fetch+blob：服务端 Content-Disposition 已经定了文件名（slug-vN.html），
-                前端再拼一份就得维护两处命名。产物是单文件，file:// 双击能开。 */}
+            {/* 两个下载都是纯 <a download>，不走 fetch+blob：服务端 Content-Disposition 已经定了文件名
+                （slug-vN.html / slug-vN.zip），前端再拼一份就得维护两处命名。
+                HTML = 单文件版，file:// 双击能开；ZIP = 工程源码，拿去别处继续改。 */}
             {' '}
             <a className="link" href={`/api/projects/${projectId}/export?n=${version}`} download>下载 HTML ⤓</a>
+            {' '}
+            <a className="link" href={`/api/projects/${projectId}/export.zip?n=${version}`} download>下载 ZIP ⤓</a>
           </>
         )}
         <div className="modal-actions">

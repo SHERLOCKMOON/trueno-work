@@ -8,6 +8,7 @@ import { classifyIntent, guardReply, noVersionReply, NO_FILES_REASON, ABORTED_RE
 import { validateApp } from './validate.mjs';
 import { renderPublicPage, renderPublicApp } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
+import { zipFiles } from './zip.mjs';
 
 // 工作区跟着数据库所在目录走（db.mjs 是数据目录的唯一真相：读 ATOMS_DATA_DIR / ATOMS_DB_PATH）。
 // 之前这里自己算 __dirname/../data/work，和 DATA_DIR 是两份独立决定——部署时只改 ATOMS_DATA_DIR，
@@ -598,6 +599,48 @@ router.get('/projects/:id/export', async (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${p.slug}-v${v.n}.html"`);
   res.send(html);
+});
+
+// ---------- export.zip：下载应用为源码 ZIP ----------
+// 和上面单文件导出的分工：HTML 是「拿去就能看」的产物（css/js 内联、素材转 data URI）；
+// ZIP 是「拿去能改」的工程（index.html / styles.css / app.js / assets/ 各自是独立文件，保持原样）。
+// 用户明确要求能把代码带走另作他用，所以两种都给，而不是用一种替代另一种。
+// zip 里所有条目都在 <slug>-vN/ 顶层目录下：解压出来是一个文件夹，不会在下载目录里散落一摊文件。
+// 另外附两样：(1) README.md 说明怎么跑；(2) app.html = 单文件版，双击即开——
+// 源码里的 index.html 用相对路径引 styles.css/app.js，直接 file:// 双击在现代浏览器是能开的，
+// 但被某些环境（iframe 沙箱、CSP 严格的内网）拦截时，还有一个不依赖任何外部请求的版本可用。
+router.get('/projects/:id/export.zip', async (req, res) => {
+  const p = await db.getProject(req.params.id);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const n = Number(req.query.n) || p.current_version;
+  const v = await db.getVersion(p.id, n);
+  if (!v) return res.status(404).json({ error: 'no version to export' });
+  const folder = `${p.slug}-v${v.n}`;
+  const files = {};
+  for (const [name, content] of Object.entries(v.files)) {
+    // 只带应用自己的文件：files 字段理论上只会有 index.html/styles.css/app.js/assets/*（见 kernel.isAppFile），
+    // 这里再按同一规则过滤一次，而不是把数据库里存的东西原样打包出去。
+    if (isAppFile(name) && typeof content === 'string') files[name] = content;
+  }
+  files['README.md'] = [
+    `# ${p.name}`,
+    '',
+    `由 TruenoWork 生成 · 版本 v${v.n}${v.summary ? ` · ${v.summary}` : ''}`,
+    '',
+    '## 怎么用',
+    '',
+    '- `index.html`：应用入口，引用同目录的 `styles.css` / `app.js` / `assets/`。用任意静态服务器打开即可，',
+    '  例如 `npx serve .` 或 `python -m http.server`；也可以把整个文件夹拖进 VS Code 直接改。',
+    '- `app.html`：同一应用的单文件版（css/js/素材全部内联），不依赖任何外部文件，双击即开，适合直接发给别人。',
+    '',
+    '纯静态、无构建步骤、无第三方依赖。',
+    '',
+  ].join('\n');
+  files['app.html'] = renderApp(v.files, { projectId: p.id, mode: 'export' });
+  const zip = zipFiles(files, { prefix: folder });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${folder}.zip"`);
+  res.send(zip);
 });
 
 // ---------- HTML rendering ----------

@@ -386,8 +386,10 @@ a { color: var(--arch); text-decoration: none; }
 .stage-spacer { flex: 1; }
 .stage-note { color: var(--ink-3); font-size: 11px; padding-right: 6px; }
 .stage-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-/* 三个视图都是 stage-body 的直接子元素，各自撑满；.panel 自带的 border-right 在这里是双线，去掉 */
-.stage-body > .panel, .stage-body > section { flex: 1; min-height: 0; display: flex; flex-direction: column; border-right: 0; border-bottom: 0; margin: 0; }
+/* 三个视图都是 stage-body 的直接子元素，各自撑满；.panel 自带的 border-right 在这里是双线，去掉。
+ * 代码视图除外：它是「左树 + 右代码」的横排容器（见下方 .stage-code），不是竖排面板——
+ * 这条规则的 .stage-body > section 优先级(0,1,1) 高于单个 class，不排除就会把它的 flex-direction 压回 column。 */
+.stage-body > .panel, .stage-body > section:not(.stage-code) { flex: 1; min-height: 0; display: flex; flex-direction: column; border-right: 0; border-bottom: 0; margin: 0; }
 
 /* 预览 */
 .preview { background: var(--stage-well); }
@@ -406,10 +408,10 @@ a { color: var(--arch); text-decoration: none; }
 .empty-preview p { margin: 0; font-weight: 500; }
 .empty-preview span { font-size: 12px; line-height: 1.6; }
 
-/* 代码视图 */
-.stage-code { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+/* 代码视图：左树 + 右（工具栏 + 代码），所以是 row；树自身的样式在 css/code-editor.css。
+ * 它被上面那条「舞台子面板」规则用 :not(.stage-code) 排除了，所以撑满舞台需要的几项要在这里自己写全。 */
+.stage-code { flex: 1; min-height: 0; min-width: 0; margin: 0; display: flex; flex-direction: row; background: var(--panel); }
 .code-head { display: flex; align-items: center; border-bottom: 1px solid var(--line); padding-right: 8px; flex-shrink: 0; }
-.code-head .file-tabs { flex: 1; min-width: 0; border-bottom: 0; }
 pre.code.full { flex: 1; max-height: none; margin: 0; font-size: 12px; line-height: 1.65; background: var(--panel-2); }
 pre.code.full .ln { width: 44px; }
 

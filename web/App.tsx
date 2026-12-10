@@ -231,6 +231,7 @@ function Workbench({ id }: { id: string }) {
             {view === 'code' && (
               <CodeView
                 projectId={id}
+                version={viewingVersion ?? currentVersion}
                 files={files}
                 validation={validation}
                 editable={currentVersion > 0 && !viewingVersion && !running}

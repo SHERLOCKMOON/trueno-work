@@ -112,6 +112,60 @@ try {
   check(await waitFor(`document.querySelectorAll('.file-tabs button.file-tab').length >= 2`, 'file tabs populated'), 'file tabs populated (code view)');
   const fileNames = await evaluate(`[...document.querySelectorAll('.file-tabs button.file-tab')].map(e => e.textContent.trim())`);
   log('files:', JSON.stringify(fileNames));
+  // 树的显示顺序必须和 sortFiles 一致（入口 → 样式 → 逻辑）：以前 buildTree 对文件再按字母排一次，
+  // 根目录显示成 app.js/index.html/styles.css，和 ZIP 里 README 的叙述对不上。
+  // fileNames 的文本尾巴带尺寸（"HTMLindex.html1.2K"），用 includes 还原顺序；只比入口三件套的相对次序，
+  // 不比完整列表——素材文件有没有、有几个取决于 agent 这轮画没画图。
+  const entryOrder = fileNames.map((t) => ['index.html', 'styles.css', 'app.js'].find((n) => t.includes(n))).filter(Boolean);
+  check(JSON.stringify(entryOrder) === JSON.stringify(['index.html', 'styles.css', 'app.js']), 'tree lists entry files in sortFiles order (index → styles → app)', JSON.stringify(entryOrder));
+  // 代码视图工具栏里的「下载 ZIP」：必须现在读——此刻代码视图是激活的。
+  // 放到后面发布对话框那一段读会恒为 null：那时的舞台已经切回预览，代码视图不在 DOM 里。
+  const codeZipHref = await evaluate(`(() => { const a = [...document.querySelectorAll('.code-head .ce-bar a')].find(a => a.textContent.includes('下载 ZIP')); return a ? a.getAttribute('href') : null; })()`);
+  check(codeZipHref !== null, 'code view toolbar has 下载 ZIP link (read while the code view is active)', String(codeZipHref));
+  // ---- 工程文件树：左侧竖栏，根文件在顶层、assets/ 下的文件缩进更深且可折叠。
+  // 断言的是布局事实（左栏在代码左边、层级缩进、折叠真的藏起子项），不是"按钮能点"。
+  const treeBox = await evaluate(`(() => {
+    const t = document.querySelector('.file-tree[role=tree]'); const pre = document.querySelector('pre.code.full'); if (!t || !pre) return null;
+    const tr = t.getBoundingClientRect(), pr = pre.getBoundingClientRect();
+    const tabs = [...t.querySelectorAll('button.file-tab')]; const dirs = [...t.querySelectorAll('button.tree-dir')];
+    const assetsDir = dirs.find(d => d.textContent.includes('assets'));
+    const root = tabs.find(x => x.textContent.includes('index.html'));
+    const inAssets = assetsDir ? tabs.find(x => x.title.startsWith('assets/')) : null;
+    return {
+      leftOfCode: tr.right <= pr.left + 1, vertical: tr.height > 60, w: Math.round(tr.width),
+      rootDepth: root ? parseFloat(getComputedStyle(root).paddingLeft) : null,
+      rootAttr: root ? root.getAttribute('data-depth') : null,
+      assetDepth: inAssets ? parseFloat(getComputedStyle(inAssets).paddingLeft) : null,
+      assetAttr: inAssets ? inAssets.getAttribute('data-depth') : null,
+      // 目录行的位置 = sortFiles 放第一个素材的位置：在三个入口文件之后。曾经"目录一律置顶"，assets/ 跑到第一行。
+      dirAfterEntry: assetsDir && root ? assetsDir.getBoundingClientRect().top > root.getBoundingClientRect().top : null,
+      hasAssetsDir: !!assetsDir, expanded: assetsDir ? assetsDir.getAttribute('aria-expanded') : null,
+    };
+  })()`);
+  log('file tree', JSON.stringify(treeBox));
+  check(treeBox !== null && treeBox.leftOfCode && treeBox.vertical, 'file tree is a left vertical rail beside the code', JSON.stringify(treeBox));
+  // 单独断言 flex-direction：上一条失败时它直接指出原因。这条规则曾经被通用的
+  // 「.stage-body > section 竖排」规则压回 column（优先级更高），只看盒子位置要再排查一轮才知道。
+  const stageDir = await evaluate(`document.querySelector('.stage-code') ? getComputedStyle(document.querySelector('.stage-code')).flexDirection : null`);
+  check(stageDir === 'row', 'code view container lays out as a row (tree left, code right)', String(stageDir));
+  // 缩进的事实来源是行上的 data-depth 属性 + CSS 的 [data-depth] 规则（不是内联样式）。
+  // 这轮 agent 生不生成素材不由测试决定：没有素材时深度规则"没遇上"，下面明确打印出来，不冒充验证过。
+  check(treeBox && treeBox.rootDepth === 24 && treeBox.rootAttr === '0', 'root file row carries data-depth=0 and indents 24px', JSON.stringify(treeBox));
+  if (treeBox && treeBox.assetDepth !== null) {
+    check(treeBox.assetDepth === 38 && treeBox.assetAttr === '1', 'assets/ file row carries data-depth=1 and indents 38px (24 + 14)', JSON.stringify(treeBox));
+    check(treeBox.dirAfterEntry === true, 'assets/ directory row is listed after the entry files (sortFiles order)', JSON.stringify(treeBox));
+  }
+  if (treeBox && treeBox.hasAssetsDir && treeBox.assetDepth !== null) {
+    const before = await evaluate(`document.querySelectorAll('.file-tree button.file-tab').length`);
+    await evaluate(`(() => { const d = [...document.querySelectorAll('.file-tree button.tree-dir')].find(x => x.textContent.includes('assets')); d.click(); return true; })()`);
+    const collapsed = await evaluate(`(() => { const d = [...document.querySelectorAll('.file-tree button.tree-dir')].find(x => x.textContent.includes('assets')); return { expanded: d.getAttribute('aria-expanded'), n: document.querySelectorAll('.file-tree button.file-tab').length }; })()`);
+    check(collapsed.expanded === 'false' && collapsed.n < before, 'clicking assets/ collapses its children', JSON.stringify({ before, ...collapsed }));
+    await evaluate(`(() => { const d = [...document.querySelectorAll('.file-tree button.tree-dir')].find(x => x.textContent.includes('assets')); d.click(); return true; })()`);
+    const reopened = await evaluate(`document.querySelectorAll('.file-tree button.file-tab').length`);
+    check(reopened === before, 'clicking assets/ again re-expands', `before=${before} reopened=${reopened}`);
+  } else {
+    log('NOTE file tree: no assets/ file in this version — depth-1 indent, directory placement and collapse were NOT exercised');
+  }
   check(await evaluate(`document.querySelector('.stage-tab.active')?.textContent.includes('代码') && !!document.querySelector('pre.code.full') && !document.querySelector('iframe[title=app-preview]')`), 'code view shows full code and hides preview');
   const codeBox = await evaluate(`(() => { const p = document.querySelector('pre.code.full'); const r = p.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), lines: p.querySelectorAll('.line').length }; })()`);
   log('code box', JSON.stringify(codeBox));
@@ -254,6 +308,41 @@ try {
     const dlHtml = await dl.text();
     check(dl.status === 200 && /^attachment; filename="[\w-]+-v\d+\.html"$/.test(cd), 'download link returns attachment', cd);
     check(!/<script[^>]+src=/i.test(dlHtml) && !/<link[^>]+href=["']styles\.css/i.test(dlHtml) && !/var MODE = /.test(dlHtml), 'downloaded file is self-contained, no workbench shim');
+  }
+  // 发布对话框里的「下载 ZIP」+ 代码视图工具栏里的「下载 ZIP」：指向同一个 export.zip 路由的同一个版本，
+  // 取回来是 attachment、以 PK 开头，且不是零字节/HTML 错误页冒充的 zip。
+  const zipHref = await evaluate(`(() => { const a = [...document.querySelectorAll('.modal a')].find(a => a.textContent.includes('下载 ZIP')); return a ? a.getAttribute('href') : null; })()`);
+  check(zipHref !== null && new URL(zipHref, BASE).pathname === `/api/projects/${projectId}/export.zip`, 'publish dialog has 下载 ZIP link → export.zip route', String(zipHref));
+  check(zipHref !== null && codeZipHref === zipHref, 'code view toolbar 下载 ZIP link points at the same URL as the dialog one', `${codeZipHref} vs ${zipHref}`);
+  // zipHref 为 null 时上面两条已经报失败了；这里不让解析段静默跳过——「查不到就跳过」的断言等于没有断言。
+  check(zipHref !== null, 'ZIP link present, structural checks below are meaningful', String(zipHref));
+  if (zipHref) {
+    const zr = await fetch(new URL(zipHref, BASE));
+    const zcd = zr.headers.get('content-disposition') || '';
+    const zbuf = Buffer.from(await zr.arrayBuffer());
+    const magic = zbuf.subarray(0, 4).toString('hex');
+    const eocd = zbuf.length - 22;
+    const eocdOk = zbuf.length > 22 && zbuf.readUInt32LE(eocd) === 0x06054b50;
+    const cdStart = eocdOk ? zbuf.readUInt32LE(eocd + 16) : -1;
+    const cdSize = eocdOk ? zbuf.readUInt32LE(eocd + 12) : -1;
+    // 按 central directory 结构解析条目名（46 字节定长头 + 文件名），不靠扫描 "PK" 字节特征：
+    // 条目内容里碰巧出现同样的字节就会错位。
+    // 起点必须是 EOCD 里记的中央目录偏移：ZIP 以第一个条目的「本地头」(0x04034b50) 开头，
+    // 从 0 开始走第一步就会因为签名不匹配而退出，得到空列表——那不是"包是空的"，是解析起点错了。
+    // 走完后 off 必须正好落在 EOCD 上：能同时抓到「偏移算错」和「少数/多数了条目」。
+    const entryNames = (() => {
+      const out = []; let off = cdStart;
+      while (off >= 0 && off + 46 <= zbuf.length && zbuf.readUInt32LE(off) === 0x02014b50) {
+        out.push(zbuf.subarray(off + 46, off + 46 + zbuf.readUInt16LE(off + 28)).toString('utf8'));
+        off += 46 + zbuf.readUInt16LE(off + 28) + zbuf.readUInt16LE(off + 30) + zbuf.readUInt16LE(off + 32);
+      }
+      return { names: out, end: off };
+    })();
+    log('zip entries:', JSON.stringify(entryNames.names));
+    check(zr.status === 200 && /^attachment; filename="[\w-]+-v\d+\.zip"$/.test(zcd), 'ZIP link returns attachment', zcd);
+    check(magic === '504b0304' && eocdOk, 'ZIP has local-header magic and end-of-central-directory record', `magic=${magic} len=${zbuf.length}`);
+    check(entryNames.names.length > 0 && entryNames.names.every((n) => n.includes('/') && !n.startsWith('/') && !n.includes('..')), 'every ZIP entry sits under one top-level folder, no traversal', JSON.stringify(entryNames.names));
+    check(entryNames.names.length > 0 && entryNames.end === eocd && cdSize === eocd - cdStart, 'central directory walk ends exactly at the EOCD', JSON.stringify({ end: entryNames.end, eocd, cdSize, cdStart }));
   }
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });

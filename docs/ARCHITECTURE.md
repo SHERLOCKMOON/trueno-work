@@ -534,11 +534,11 @@ App
 | 前端就是一个 `<a href=… download>` | `PublishDialog.tsx` | 不走 fetch + Blob：服务端已经定了文件名，前端再拼一份就是两处命名 |
 | 入口只在发布弹窗里、且发布状态 `ready` 时出现 | `PublishDialog.tsx` | 导出的是"可发布的那一版"；没过校验的版本不提供下载 |
 
-**否决**：ZIP（要新依赖；且用户要的是"双击能开"，ZIP 还得先解压）；单独写一个导出渲染器（一定会和预览漂移——这正是 `renderApp` 存在的理由）；前端 fetch + `URL.createObjectURL`（文件名要维护两处）；导出时把 KV 快照一起内联进去（导出的是**产物**不是用户数据：KV 是工作台里那个应用的业务数据，换个地方打开的文件该从空数据开始、用它自己的 `localStorage`；内联一份快照等于替用户决定了"初始数据是什么"）。
+**否决**：ZIP（要新依赖；且用户要的是"双击能开"，ZIP 还得先解压）——**前半句已被 §11.17 推翻**（不压缩就不需要依赖）；"双击能开"这半个理由仍然成立，所以单文件 HTML 没有被替换，两个入口并列；单独写一个导出渲染器（一定会和预览漂移——这正是 `renderApp` 存在的理由）；前端 fetch + `URL.createObjectURL`（文件名要维护两处）；导出时把 KV 快照一起内联进去（导出的是**产物**不是用户数据：KV 是工作台里那个应用的业务数据，换个地方打开的文件该从空数据开始、用它自己的 `localStorage`；内联一份快照等于替用户决定了"初始数据是什么"）。
 
 **验收**：`npm run probe:export`——404 未知项目、404 无版本（`{error:'no version to export'}`）、`Content-Disposition: attachment; filename="<slug>-v<n>.html"`、`Content-Type: text/html`、外链 `styles.css` / `app.js` 已去掉、CSS 与 JS 已内联、`assets/*.svg` 改写为 data URI 且无残留相对路径、**不带** bootstrap（`var MODE =` 不出现）、不带署名条、`?n=1` 导出旧版内容且文件名跟版本走、导出不改 `current_version`。"`file://` 双击能开"是由"无外链 + 无 bootstrap"推出的，探针没有真的用 `file://` 打开它。
 
-**没做**：导出 ZIP；导出时把当前 KV 快照写进去；用浏览器 `file://` 实际打开导出文件的 e2e。
+**没做**：用浏览器 `file://` 实际打开导出文件的 e2e。（导出 ZIP 已做，见 §11.17——它推翻了下面"ZIP 要新依赖"的否决：不压缩的 zip 不需要依赖。）
 
 #### §11.9 `buildHistory`：只认三种消息，其余一律不喂
 
@@ -730,7 +730,68 @@ App
 
 **验收**：`npm run probe:restart` 7 过 / 0 败，零模型调用，跑完临时目录 0 残留。两次变异：① 归零语句退回 `= 'running'` → **恰好**"类型上允许的 racing 残留也被归零"一条红；② 独立连接改写 `idle` → **恰好**"实例运行期间写入的 racing 不会被误清"一条红（证明这条断言不恒真）。两次都恢复到原文件（字节相等）。
 
-上面 §11.1–§11.16 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
+#### §11.17 ZIP 导出 + 工程文件树：推翻 §11.8 对 ZIP 的否决（`<hash>`）
+
+**背景**：要求是"代码里要有文件内容展示、有工程文件夹，用户可以导出代码 zip 包，自己另外去其他地方使用"。§11.8 否决 ZIP 的理由是"要新依赖"——这个理由**有条件**，而条件比当时以为的窄：需要依赖的是"通用 zip 写入器"；只要放弃压缩（只打包不压缩，即 STORE），格式就只剩三段定长结构，`server/zip.mjs` 122 行写完（实测样例包约 30 KB，不压缩）。**理由变了所以结论变了**，不是当初判断错，是当初没把"不压缩"当成一个选项摆出来。单文件 HTML 导出保留不动（"双击能开"这个需求仍然成立），ZIP 是并列的第二个入口。
+
+**取舍**：
+
+| 决定 | 落点 | 为什么 |
+|---|---|---|
+| 零依赖 STORE 写入器 | `server/zip.mjs` 的 `zipFiles` | 见上。运行时不新增供应链依赖——这是要长期带在服务器上的东西 |
+| 不实现 zip64，超限抛错 | `zipFiles` | 偏移/大小字段是 32 位；产物受请求体上限约束不可能到 4GB，**静默写出坏包**才是错的 |
+| 确定性输出（固定 1980-01-01） | `zipFiles` | 同样的文件集 → 字节级相同的 zip，断言和缓存才成立 |
+| 文件名置 UTF-8 标志位 | `zipFiles` | 不置的话 Windows 资源管理器按 GBK 解码，中文文件名乱码 |
+| 显式目录条目 | `zipFiles` | 部分旧工具和 Android 文件管理器不会为"只有文件"的包建目录 |
+| 顶层文件夹 `<slug>-v<n>/` | `routes.mjs` 的 `export.zip` 路由 | 解压出来是一个文件夹，不是一摊散文件 |
+| 包里附 `README.md` + 单文件 `app.html` | `routes.mjs` 的 `export.zip` 路由 | 用户要的是"拿去别处能用"：README 说明每个文件是什么、怎么打开；`app.html` 是不用起服务器就能双击开的那一份 |
+| 独立实现校验 | `scripts/probe-zip.mjs` | 探针**不 import** `zip.mjs`：自己按 EOCD → 中央目录读一遍，再用 `tar.exe`（libarchive）和 Python `zipfile` 各解一次。三份实现互不相关才算交叉验证 |
+| 文件树不排序，顺序只由 `sortFiles` 定 | `CodeView.tsx` 的 `buildTree` | 显示顺序只有一个决定者。见下面的"被推翻的假设" |
+| 目录位置 = 它第一个文件所在的位置 | `buildTree` | `sortFiles` 把 `assets/` 排在最后（素材类），目录节点在遇到第一个文件时创建，自然落在那里 |
+| 深度用属性选择器写死两档 | `code-editor.css` | 只存在两层（根 0、`assets/` 1）。见"否决"里的 `calc()` 一条 |
+
+**被推翻的假设（两个，都记下来）**：
+
+1. **"树渲染成了上下排，是因为线上构建早于修复"**——查了构建哈希，一样。真实原因是 CSS 优先级：通用规则 `.stage-body > section`（0,1,1）压过了 `.stage-code { flex-direction: row }`（0,1,0）。修法是**收窄通用规则**（`:not(.stage-code)`）而不是给 `.stage-code` 加权重——覆盖要在定义它的地方修，否则下一个人加 `!important` 时不知道这里已经有一层。
+2. **"目录应该排在前面"**——`buildTree` 里曾有一个"目录优先"的比较器，和 `sortFiles` 的顺序互相矛盾，结果 `assets/` 跑到第 1 行、`index.html` 掉到第 4 行。顺序是 `sortFiles` 的事，树不该再排一次；比较器删掉。
+
+**这两个缺陷是人工夹具发现的，不是 11 个真实项目**：写这段话时实测：开发库 11 个真实项目的当前版本，含 `assets/` 的是 0 个，所以二级缩进和目录位置在真实数据上**从来没被执行过**。`scripts/probe-tree.mjs`（`npm run probe:tree`）自己 `POST /api/projects` + `POST /versions` 造一个带 `assets/`、文件顺序故意打乱的项目，用完 `DELETE`。一个真去覆盖该功能的夹具，发现了真实项目暴露不了的缺陷。
+
+**否决**：
+
+- **装 archiver / jszip / fflate**：为一个约 30 KB、不压缩就够用的包给运行时加供应链依赖，不划算。
+- **DEFLATE（压缩）**：要自己拼 zlib 流 + 分块 + CRC，出错面大一个量级，而收益没有量过（没测过 DEFLATE 能省多少）。真要做：先量收益，连同探针的独立实现一起补。
+- **zip64**：见上表。
+- **只做 ZIP、去掉单文件 HTML**："双击能开"仍然是一个真实需求，两个入口并列。
+- **横向标签页（每个文件一个 tab）**：文件超过一屏就溢出，且看不出目录结构——要求的是"工程文件夹"。
+- **内联 `style` 写缩进**：颜色/间距都走令牌，内联样式是对比度闸门扫不到的盲区。
+- **树里按字母序重排**：会和 `sortFiles` 打架（见"被推翻的假设" 2）。
+- **`calc(… var(--depth) …)`**：CSS 自定义属性和 `data-depth` **属性**是两回事——`var()` 读不到属性；`attr()` 的类型化用法太新，不能依赖。
+- **为"将来可能有第三层"提前写深度规则**：不存在第三层，写出来的规则没有任何元素能验证它是对的。
+- **从偏移 0 开始走中央目录**：zip 以**本地头**开头，中央目录在文件尾。必须从 EOCD 记录的偏移量开始。
+- **底边框表示选中**：树是竖向的，底边框会紧贴下一行，看起来像分隔线。
+
+**验收**：`npm run probe:zip` 22 过 / 0 败（零模型调用，Python 三项打出真实值 `None` / `True` / `True`）。**变异 7/7 全部被抓到**（`npm run mutate:zip`），每次都恢复到原文件（`restored=true bytes=6821`，与磁盘上的 `server/zip.mjs` 字节数一致）。下表每格都是探针在那次变异下实际打印的行：
+
+| 变异 | 自测的 EOCD 遍历 | `tar.exe`（libarchive） | Python `zipfile` |
+|---|---|---|---|
+| ① 中央目录头少写一个 `u16` 字段 | **越界崩溃**（`RangeError [ERR_OUT_OF_RANGE] … offset … <= 1435. Received 1634074650`，无汇总行） | `Invalid central directory signature` | 3 条红，全是 `EXCEPTION:BadZipFile: Bad magic number for central directory` |
+| ② 本地头偏移 +1 | "8 个条目逐字段正确，且与本地头一致"红 | `Damaged Zip archive` | `testzip()` 返回坏条目名 `fan-qie-zhong-1a2b3c/`；读 `app.js` 抛 `Bad magic number for file header` |
+| ③ EOCD 的中央目录大小少 1 字节 | "正好结束在 EOCD"红（`end=1431 eocd=1431 size=621/620`） | `Damaged Zip archive` | 3 条红，全是 `Bad magic number for central directory` |
+| ④ EOCD 条目数少 1 | 4 条红：条目数（`got 7`）、逐字段比对（`entries=8/7`）、空包用例、`prefix` 规范化用例 | **没报错** | **没报错**（3 项 `ok`；它按 EOCD 记的条目数读，少的那条正好是最后一个条目——文件 `assets/icons/读我.txt`；而 Python 只比对 `app.js`，所以没察觉） |
+| ⑤ EOCD 的中央目录偏移 +1 | "逐字段正确"红（`entries=0/8`）、"正好结束在 EOCD"红 | **没报错** | `testzip()` 抛 `OSError: [Errno 22] Invalid argument`；读 `app.js` 抛 `Bad magic number for file header` |
+| ⑥ 去掉 UTF-8 文件名标志位 | 标志位、逐字段比对 2 条红 | 中文文件名内容比对红 | "所有条目 UTF-8 标志位已置"红（`(False)`） |
+| ⑦ CRC-32 换成常量 | "CRC32 逐个复算一致"红 | `ZIP bad CRC` | `testzip()` 返回 `fan-qie-zhong-1a2b3c/index.html`；读 `app.js` 抛 `Bad CRC-32 for file …/app.js` |
+
+这张表就是"三份实现缺一不可"的证据，不是凑数：**④ `tar.exe` 和 Python 都不报错**——`zipFiles` 把目录条目排在中央目录最前面，少记的那条是最后一个**文件**（`assets/icons/读我.txt`），解压出来的其余文件一个不少。注意这一格依赖条目顺序：被吞掉的是“排在最后的那条”，不是“中文名”本身，只有自己从 EOCD 逐字段走一遍才抓得到；**⑤ `tar.exe` 不报错**，靠自测和 Python；**① 自测自己会越界崩溃**，是 `tar.exe` 和 Python 报的错。没有任何一个工具能单独抓全七条。
+
+**这张表的 Python 列曾经全是假的**。第一版探针的 Python 段是这样写的：解释器逐个试，退出码为 0 才采用结果，否则换下一个；三个都不行就打一行 `skip python（本机不可用…）`。问题是坏包会让 `zipfile` 抛异常 → 脚本非零退出 → 被当成"这个解释器不行" → 整节跳过。于是变异跑出来的日志里，①②③⑤⑦ 的 Python 格写的都是"本机不可用"，而当时把这句话写进了文档——**把"探针没跑"读成了"工具没报错"**。实际的根因是：用 `status === 0` 当"跑没跑"的判据，而它同时编码了"脚本崩了"。修法是把两件事分开：Python 脚本里每项检查各自 `try/except`、把异常当结果打印（`key=EXCEPTION:…`）、恒退出 0；JS 侧只认脚本自己打出的第一行标记（`bad=`）作为"真的跑了"的证据，没打出来才算没装。修完重跑，同一批变异下 Python 列变成上面这样。
+布局与顺序：`npm run probe:tree` 20 过 / 0 败，**变异 5/5 全部被抓到**（`npm run mutate:tree`；每次变异后重新构建再量线上计算样式，跑完在真实源码上重建并复跑探针——上面这个 20/0 就是复跑的结果）：A 把 `styles.css` 里的 `:not(.stage-code)` 去掉 → "computed flex-direction of .stage-code is row"红（变回 `column`）、"树在代码左侧"红（`tree.r=548` 而 `code=340`）；B 在 `buildTree` 末尾加回"目录优先"排序 → 顺序变成 `assets` → `assets/empty.svg` → `assets/logo.svg` → `index.html` → `styles.css` → `app.js`，顺序断言和"目录行紧跟在根文件之后"都红；C 删掉二级文件的缩进规则 → 二级文件退回 24px；D 把同一规则的选择器从 `[data-depth="1"]` 改成 `[data-level="1"]`（属性名对不上，规则匹配不到任何元素）→ 现象和 C 一模一样。C 与 D 现象相同不是探针弱：它断言的是结果（38px），不是原因；要区分原因得去看匹配到了哪条规则，那是开发时的事，不是回归要管的事。E 把「下载 ZIP」的 `version > 0` 门换成恒真 → 新建的**无版本**项目里链接照旧渲染，`export.zip?n=0` 的 href 被抓个正着（2 条红）；这正是评审指出的用户可见 bug：新项目点代码页签，浏览器会把 404 的 JSON 存成 `<slug>-v0.zip`。
+端到端 `npm run e2e` 103/103（48.6 s）——这一轮模型真的生成了 `assets/empty.svg`，所以二级缩进和目录位置**在真实生成物上也验证了**，不只在人工夹具上。两处「下载 ZIP」入口指向同一个 `export.zip?n=` URL，取回的包按 EOCD 遍历出 8 个条目。`npm run probe:export` 37/37、`npm run e2e:save` 30/30（改了 `.file-tabs` 的 DOM 后，编辑/脏标记/另存新版本没有回归）。
+
+**没做**：DEFLATE；导出时带上 KV 快照（理由同 §11.8：导出的是产物不是用户数据）；用浏览器 `file://` 真打开 `app.html` 的 e2e；树的拖拽排序 / 重命名 / 新建文件；第三层及更深的目录（当前产物没有）；文件树的键盘导航（`role="tree"` 只有语义，没有方向键 / roving `tabIndex`——行是原生 `<button>`，Tab 和 Enter 可用）；有未保存改动时「下载 ZIP」仍是导出**上次保存**的版本（链接可用，只是不带草稿）——两个都是"知道没做"，不是漏了。
+
+上面 §11.1–§11.17 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
 
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|
@@ -742,9 +803,11 @@ App
 | 加一种 SSE 事件 | 后端 `emit` 一处 + `hooks.ts` 的 `handleEvent` 一个 `case` | 归约器是唯一消费入口。**先决定它落不落盘**：走 `emit()` 的会写一条 `messages(role:'event')`，裸 `send()` 的不写；要"刷新后还在"就得另存一份 assistant 消息（`version` / `no_version` / 停止气泡都是这么做的） |
 | 改"停止"的语义（比如改成"跑完但收起"） | `routes.mjs` 里 `abortWhenClientGone` 的两个调用点 + `hooks.ts` 的 `stop` / `send` 的 `finally` | 服务端取消句柄（`onSession` + `isCancelled`）是 `runTurn` 的入参契约，`kernel.mjs` 不知道谁在取消；前端只有 `stop` 和 `finally` 两个分支知道"这一轮是用户掐的"。**两处要一起改**——只改一边就是 §12 #18 的旧 bug（界面说停了，服务端没停） |
 | 加一种角色的呈现 | `ActivityCard.tsx` 的 `TOOL_ROLE` / `STAGE_META` + CSS 一个 `--<role>` 令牌 | 归属规则在服务端，前端只查表 |
-| 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3） |
+| 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `ThemeSwitch.tsx` 的选项表 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3）；**选项表在 `ThemeSwitch.tsx`**——用户能选到什么由它决定，`theme.ts` 只管存取 |
 | 换模型 | 环境变量（`DEEPSEEK_API_KEY` / `ATOMS_MODEL` / `ATOMS_GATEWAY_URL`） | `resolveProvider` 是唯一读凭据的地方 |
 | 改"选中元素 → 源码行"的定位规则（打分、候选池、`:nth-of-type` 裁决） | `web/locate.ts` | 纯函数，不碰 server、不碰模型；`describe()` 的协议不变，所以 pick 消息、bootstrap、e2e 前缀都不受影响。`test-locate.mjs` 17 项毫秒级跑完，改规则当场知道有没有退化（见 §11.6） |
+| ZIP 包的格式（压缩方法、目录条目、命名） | `server/zip.mjs` 的 `zipFiles` + `scripts/probe-zip.mjs` | 写入器只有这一份，路由只调 `zipFiles(files, { prefix })`；格式一改，探针的三份独立实现（自测 EOCD 遍历 / `tar.exe` / Python `zipfile`）会从三个方向报错——**改格式必须连探针一起改**，否则探针变绿的原因可能是它没跑 |
+| 工程文件树的显示顺序 | `CodeView.tsx` 的 `sortFiles` | 树不排序（`buildTree` 只按 `sortFiles` 给的顺序建节点，目录节点落在它第一个文件的位置）；改排序规则只动这一个函数，`scripts/probe-tree.mjs` 的顺序断言会告诉你真实生成物有没有变 |
 | 竞速 lane 的条数 | **不是单点**：`routes.mjs` 的 `RACE_LANES`、`RacePanel.tsx` 的 `LANES`、`hooks.ts` 的 `emptyRace`、`ChatPanel.tsx` 的 `RaceCard`、`types.ts` 的 `Lane` 联合类型 | 老实说：加一条 C 要改五处。当下只有两条、且成本随条数线性涨（§11.5），**没有为"未来可能三条"提前抽一个配置**——那会是一个带着预测的扩展点。真要加时，先把五处收敛到 `types.ts` 的 `Lane` + 一个 `LANES` 常量再动手 |
 
 ### 否决方案（每一行都认真考虑过）
@@ -776,7 +839,7 @@ App
 | 浏览器 e2e | 每个脚本各抄一份"起 Chrome + 连 CDP" | 连接细节里的坑不会因为"下次注意"消失：写 `e2e-locate` 第一版时**先发请求后装 `onmessage`** 挂死 3 分钟、**回调里一个异常**杀掉进程并漏清临时项目——这两件都真实发生过；沙箱 iframe 是独立 target 这件事则是结构性的，不知道就是 `inFrame` 永远求值为 null | `scripts/lib/cdp.mjs` 一份传输层，坑固化成代码而不是注释里的"注意事项"（§11.7） |
 | 浏览器 e2e | Playwright / Puppeteer | 几十 MB 依赖树，换来的只是 Chrome 自带 CDP 的一个包装；Node 22 原生 `WebSocket` | 手写 120 行 `cdp.mjs` |
 | 浏览器 e2e | 从父页面用 `iframe.contentWindow` 操作预览 | 被 `sandbox` 挡住——这正是 §10 的安全边界，e2e 不该绕过它 | CDP `Target.setAutoAttach` 进子 target |
-| 导出 | ZIP 包 | 要新依赖；且用户要的是"双击能开"，ZIP 还得先解压；产物本来就是单文件 | 单 HTML + `Content-Disposition: attachment`（§11.8） |
+| 导出 | ZIP 包 | ~~要新依赖~~ **已被 §11.17 推翻**：不压缩（STORE）的 zip 格式只剩三段定长结构，零依赖 122 行。"用户要的是双击能开"这一半仍然成立——所以单文件 HTML 没有被 ZIP 取代，两个入口并列 | 单 HTML + `Content-Disposition: attachment`（§11.8）；ZIP 见 §11.17 |
 | 导出 | 单独写一个导出渲染器 | 一定会和预览漂移——`renderApp` 存在的理由就是"文件集 → 单文档"只写一遍 | `renderApp(…, {mode:'export'})`，只是不注入 bootstrap |
 | 导出 | 前端 `fetch` + `URL.createObjectURL` 下载 | 文件名要维护两处（服务端 `Content-Disposition` + 前端 `download` 属性） | 纯 `<a href download>`，文件名由服务端定 |
 | 导出 | 导出时把 KV 快照内联进去 | 导出的是产物不是用户数据：KV 是工作台里那个应用的业务数据，换个地方打开的文件该从空数据开始、用它自己的 `localStorage`；内联快照等于替用户决定了"初始数据是什么" | `mode:'export'` 不注入 bootstrap，KV 不进导出文件 |
@@ -799,6 +862,7 @@ App
 | 竞速模式（多方案择优） | Atoms Race | **已做**（§11.5）：A / B 两条 lane 并行、一个 SSE 流、人选后 `pick`；成本双倍，开关上写明。REST 33/0、真浏览器 47/0 |
 | 选中元素 → 源码行定位 | Atoms / Lovable | **已做，且会诚实失败**（§11.6）：纯函数映射到 `index.html` 行号，chip 一键跳转高亮；脚本生成的元素 / 多处匹配 / 无标记三种情况**明说不定位**，绝不猜行号。只覆盖 `index.html` |
 | 下载单文件 HTML | Atoms / Lovable | **已做**（§11.8）：`GET /export`，与预览同一份渲染逻辑，不带 bootstrap |
+| 下载工程 ZIP + 文件树 | Atoms / Lovable | **已做**（§11.17）：零依赖 STORE 写入器；工程文件树在代码视图左侧。§11.8 对 ZIP 的否决已被推翻 |
 | 域名 / 下线 / GitHub 同步 | 三家都有 | 不做：依赖外部服务，部署由他人负责 |
 | 后端 / DB / 鉴权 / 支付生成 | 三家都有 | 不做：产物定位是静态页面 |
 | 账号、协作、评论 | Lovable / v0 | 不做：见 §10 |
