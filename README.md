@@ -49,6 +49,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down -v        
 这是和服务器上**同一个 Dockerfile、同一个镜像**，所以镜像能不能 build、容器里的 node 用户能不能写挂载卷、重启后数据在不在，都能在本机先验。
 验收时可以给脚本指端口和工作目录（两个变量都跟上 server 的）：`BASE_URL=http://127.0.0.1:8788 ATOMS_WORK_DIR=./data-local-deploy/work npm run e2e:showcase` → 31/31。
 2026-12-09 本机 Docker Desktop 28.0.1 实测：首次构建约 3.5 分钟（拉 `node:22-bookworm-slim` + `npm ci` + vite build），镜像 761 MB，容器 2s 内 health、Docker 自身 HEALTHCHECK `healthy`，`docker restart` 后项目与版本仍在（数据在挂载卷上）。容器内跑一轮真实生成 14.0s：工具集 == 白名单、无 bash、`assets/empty.svg` 进版本、发布页 svg 内联为 data URI。
+   **用最终提交重建（`bb0c2d3`，2026-12-10 16:24）**：`docker compose … build` 4 分 21 秒（`npm ci` 层缓存命中，vite 构建 0.8s），镜像 `60ffb0839d0a` 761 MB；容器启动 8s 内 `/api/health` ok、Docker HEALTHCHECK `healthy`。对 `:8788` 跑了 5 个不调模型的 REST 探针全过：`probe:publish` 24/24 · `probe:gate` 19/19 · `probe:export` 18/18 · `probe:save` 25/25 · `probe:race` 17 通过 / 0 失败 / 2 跳过；容器数据卷里原有的 3 个项目完好、无临时项目残留。这一轮没有在容器里重跑真实生成（上面那轮 14.0s 的记录是旧镜像上的；代码路径与开发实例同一份，开发实例上 10 个真实模型 e2e 套件刚全过）。
 
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
