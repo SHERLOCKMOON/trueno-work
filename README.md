@@ -1,8 +1,9 @@
-# Atoms Demo — 智能体驱动的网页应用生成器
+# TruenoWork — 智能体驱动的网页应用生成器
 
 > 笔试作品。用一句话描述需求，智能体（pi coding agent 内核 + DeepSeek）在工作区里写出
 > `index.html / styles.css / app.js`，右侧实时预览、可回溯版本、一键发布公开链接。
 > 生成的小应用有真实的持久化（localStorage 桥接到服务端 SQLite），刷新 / 换设备不丢数据。
+> 对标 Atoms（笔试题面称 "Atoms Demo"，平台名定为 TruenoWork）。
 
 - 公开 Demo：部署后填 `http://<server-ip>:8787`（未部署前请按第 1 节本机运行；`docker-compose.local.yml` 可起一个 `:8788` 验收实例）
 - 仓库：`trueno_work/`（本目录）
@@ -52,15 +53,24 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down -v        
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
 ```bash
-npm run check                 # 语法/非 ASCII 扫描 + 工具白名单闸门（check-tools：pi 暴露给模型的工具集必须 == AGENT_TOOLS）
+npm run check                 # 类型闸门 + 检查器自测 + 工具白名单闸门（tsc --noEmit + 非 ASCII 扫描 / check-syntax 状态机自测 10 例 / check-tools：pi 暴露给模型的工具集必须 == AGENT_TOOLS）。注意 npm run build 只转译不查类型，类型错误只有这里抓得到
 npm start &                  # 另开终端，服务在 8787
-npm run e2e                  # 84 项检查：首页→生成→预览/代码/素材切换→KV 桥→可视化选取(含设计师归属)→发布→回放→多轮(思考流/Markdown/架构卡)→门卫→清理，末尾断言运行中服务实际暴露的工具集 == 白名单
+npm run e2e                  # 87 项检查：首页→生成→预览/代码/素材切换→KV 桥→可视化选取(含设计师归属)→发布→回放→多轮(思考流/Markdown/架构卡)→门卫→清理，末尾断言运行中服务实际暴露的工具集 == 白名单
 npm run e2e:showcase         # 31 项检查：成品模板→秒开 v1→在成品上迭代出 v2→DELETE 清磁盘
 npm run probe:tools          # 29 项：边界的能力证据（点名 bash / 无关键词诱饵 / 干净需求→pi 会话实际工具集 == 白名单）
 npm run probe:gate           # 19 项：意图门卫 API（分类 / 拦截 / 不产生版本 / 落库 / 设计模式归属不绕过门卫）
-npm run probe:intent         # 20 项：分类器单测（含糊 / 越界 / 注入 / 合理请求 / 出错按 unclear）
+npm run probe:intent         # 24 项：分类器单测（含糊 / 越界 / 注入 / 合理请求 / 出错按 unclear）+ 空产出文案 4 条断言；进程内直调模型，脚本自带 --env-file=.env
 npm run probe:save           # 25 项：手动存版 API（400 / 422 / 409 / 落库形状 / 下一轮 agent 读到手改内容）+ build vs edit 轮耗时
 npm run e2e:save             # 30 项：真浏览器在线编辑（改 → 存 → 版本 +1 → 不跳预览 → agent 下一轮基于手改）
+npm run e2e:edit             # 10 项：真浏览器发一句修改需求 → edit 轮（不出计划卡）→ 出新版本 → 跳到预览
+npm run probe:export         # 18 项：导出 HTML API（单文件、CSS/JS 内联、svg 转 data URI、无外链、文件名、404）
+npm run test:locate          # 17 项：元素路径 → 源码行的纯函数单测（id / class / nth-of-type 平局 / 脚本生成 / 歧义）
+npm run e2e:locate           # 24 项：真浏览器，在沙箱 iframe 里点元素 → chip 带行号 → 跳代码视图闪行 → 刷新保持
+npm run probe:race           # 17 项 + 2 跳过：竞速 API（409 互斥 / lane 版本不动 current_version / 采用 / 回放形状）；跳过的 2 项需模型
+npm run e2e:race             # 33 项：真调模型跑一次竞速 → 两个不同产物 → 采用 B → 当前版本 = B
+npm run e2e:race-ui          # 47 项：真浏览器竞速全流程（开关 → 并排两列实时过程 → 采用 → 不弹回预览 → 刷新保持）；每跑一次 = 两个真实模型会话
+npm run e2e:no-version       # 17 项：真浏览器 + fetch 垫片回放 SSE（不调模型）：agent 没产出文件时给一句说明 +「没产出新版本」标签，刷新后还在；收尾后实时区不残留
+npm run e2e:stop             # 22 项：真浏览器 + 一次真实轮次，1.2s 后点「停止」：服务端真的取消（不落半成品版本、只落一条「已停止」气泡）、输入框解锁、刷新后气泡还在
 npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描；再跑 6 种缺陷注入，每种必须恰好抓到一次
 npm run e2e:theme            # 13 项：真浏览器四组合（两皮肤 × 明暗）计算样式、刷新保持、脏值回默认、顶栏不溢出
 npm run probe:publish        # 24 项：公开页署名条契约（在 /view 上、不在预览上、404 带品牌、?n= 钉旧版）——纯 REST 不调模型
@@ -73,8 +83,8 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 
 | 能力 | 说明 | 怎么验证的 |
 |---|---|---|
-| 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮 15–25s（含思考过程） | e2e「version appears after run」 |
-| 意图门卫 | 每条消息先分类 `build / edit / question / unclear / off_scope`：只有前两种进 agent；含糊的回一句"想改哪里"，越界的（讲笑话 / 装依赖 / 起服务器）回一句"平台只做什么"、不动 agent、不产生版本；分类器出错或超时按 `unclear` 处理（宁可多问一句，不误操作）。回复带「没动手 · 原因」标签，刷新后还在 | `probe:intent` 20/20（分类器）· `probe:gate` 19/19（API：拦截不产生版本 / 落库顺序 / 设计模式不绕过门卫）· `probe:tools` 29/29（边界的能力证据）· e2e「off-scope prompt gets a guarded reply」等 8 项 |
+| 自然语言 → 可运行应用 | 首页输入一句话，agent 规划 → 写文件 → 自检 → 修正（≤2 轮）→ 产出 v1；首轮实测 53.0s（含思考过程；界面不承诺更短的数字），之后的修改轮 3.7–4.5s | e2e「version appears after run」；耗时见 `probe:save` 末两项 |
+| 意图门卫 | 每条消息先分类 `build / edit / question / unclear / off_scope`：只有前两种进 agent；含糊的回一句"想改哪里"，越界的（讲笑话 / 装依赖 / 起服务器）回一句"平台只做什么"、不动 agent、不产生版本；分类器出错或超时按 `unclear` 处理（宁可多问一句，不误操作）。回复带「没动手 · 原因」标签，刷新后还在 | `probe:intent` 24/24（分类器 + 空产出文案）· `probe:gate` 19/19（API：拦截不产生版本 / 落库顺序 / 设计模式不绕过门卫）· `probe:tools` 29/29（边界的能力证据）· e2e「off-scope prompt gets a guarded reply」等 8 项 |
 | 角色呈现 | 同一个 agent 按"此刻在做什么"归属到五个角色：产品经理（需求 / 计划）· 架构师（文件结构）· 工程师（写码）· 质检（校验，粉色）· 设计师（在预览里点选元素后的视觉打磨轮，橙色）。归属由服务端判定并随消息落库，刷新后回放一致 | e2e「pick-prefixed turn attributes file tools to 设计师 (live)」+「intent event persisted with mode=design」；`shoot-docs` 2d 段断言页面出现设计师卡 |
 | 过程可见 | 左侧对话流实时显示 agent 的**思考过程**（流式、完成后折叠可回看）、每个工具调用（文件名 / 行数 / 校验结果）、耗时；agent 回复按 **Markdown** 渲染；架构报告默认展开，一键「调整架构」把要点带回输入框 | e2e「thinking text rendered」+「markdown rendered」+「调整架构 prefills」 |
 | 实时预览 | 生成完右侧 iframe 立即可用；预览 / 代码 / 素材三视图见下行 | e2e「preview iframe loads」 |
@@ -84,10 +94,14 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | **两套皮肤 × 明暗外观** | 方案一（暖纸 + 赭橙）/ 方案二（冷灰 + 朱红），各有浅色和深色；首页 hero 和工作台顶栏都能切，刷新后记得；生成出来的应用**永远浅色**，不随平台变暗 | `check:contrast` 224 组对比度 + 字面颜色扫描；`check-contrast.mutations.mjs` 往 CSS 注入 6 种缺陷要求每种恰好抓到一次（6/6）；`e2e:theme` 13 项（真浏览器四组合计算样式、刷新保持、脏值回默认、顶栏不溢出） |
 | SVG 素材链路 | agent 用 `write` 画 `assets/x.svg` → 进版本快照 → 下一轮 seed 回工作区（agent 能看到并改）→ 预览与发布页内联为 data URI，产物仍是单文档零外链 | 真实两轮：第一轮写 `sun.svg`，第二轮 agent `read` 到它后改画 `moon.svg`，两轮 28s；`scripts/shoot-docs.mjs` 的 2c 段断言数据层有 svg 且素材视图出卡片 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
+| **选取元素 → 源码行** | 选中的元素 chip 直接标出它在源码里的位置（`index.html:13 ↘`），点一下切到代码视图、滚到那一行并闪一下；定位是确定性的（解析元素路径打分），**不调模型**；定位不到就明说原因（脚本生成的元素 / 源码里有多个无法区分 / 没有标记），不猜一个行号 | `test:locate` 17/17（纯函数）· `e2e:locate` 24/24（真浏览器：点穿 iframe → chip 带行号 → 跳转闪行 → 刷新保持） |
+| **竞速 A\|B** | 拿不准要哪种时，打开「竞速」再发：同一句需求并行生成两个方案，右栏并排实时预览各自的过程和产物，比完点「采用」；**竞速不替用户做决定**——没采用之前当前版本不动，两个候选都留在版本列表里（之后还能反悔恢复另一个） | `probe:race` 17 通过 / 0 失败 · `e2e:race` 33/33（API）· `e2e:race-ui` 47/47（真浏览器：开关 → 并排两列 → 实时片段 → 采用 → 刷新保持） |
 | 多轮修改 | 继续对话 = 在当前版本上改（工作区从上一版快照恢复），每个回合一个新版本 | 手测 |
+| **停止（服务端真取消）** | 一轮跑着的时候输入框位置是「停止」按钮。点下去服务端**真的不再往下跑**：写到一半的内容丢弃，不落成版本，当前应用还是停止前的那个；对话里留一条「已停止」气泡（刷新后还在，不会显得"我发了消息什么都没发生"）；等按钮变回发送就可以继续。关掉标签页等同点停止 | `e2e:stop` 22 项（真浏览器 + 一次真实轮次，1.2s 后掐断：点之前服务端确在 `running`、点之后版本号和版本数不变、恰好一条「已停止」气泡、刷新后气泡仍在）。把服务端的中止分支禁掉 → 恰好 7 项变红 |
 | 版本回溯 | 版本列表不可变快照，任何一版可「恢复为当前」（恢复只移动当前指针并把文件写回工作区，不新建版本；旧版本行从不删除，历史不丢） | API |
 | 持久化 | 生成应用的 `localStorage` 被桥接到服务端：项目 KV 表；下次渲染时内联回 HTML，所以刷新/换浏览器数据都在 | e2e「KV bridge」3 项 |
 | 发布 | 生成 `/view/<slug>` 公开链接，无需登录；访客的数据存在访客自己的浏览器；右下角带平台署名条（shadow DOM，应用样式影响不到） | e2e「public page reachable」；`probe:publish` 24 + `e2e:credit` 15 |
+| 下载 HTML | 发布对话框里「下载 HTML」得到**一个**自包含文件（`<slug>-vN.html`）：CSS / JS 内联、svg 转 data URI、无外链，双击即开；和预览、公开页走同一个渲染函数，所以三处不会长得不一样 | `probe:export` 18/18（单文件 / 无外链 / 文件名 / 历史版本 `?n=` / 404） |
 | 成品模板 | 首页 4 个真实产物（番茄钟 / 数据面板 / 看板 / 待办清单），点击秒开 v1（不跑 agent，实测 39–46ms），再对话迭代；一句话需求模板（记账本 / 习惯打卡）降为次级入口 | 本机实测 POST ×5 + `npm run e2e:showcase`（迭代出 v2） |
 | 产物设计规范 | 系统提示里 6 条可执行规则（底色 / 字体栈 / 白卡 / 单一强调色 / hover+active+空状态+过渡 / 禁 emoji 图标+`alert()`），A/B 同一 prompt 各 2 次：旧提示 5/9、4–6 波动 → 新提示 8/9、8–8 稳定 | 见 §4 两条取舍的数字 |
 | 安全边界 | agent 的工具集是硬白名单 `read / write / edit` + 三个自定义工具，**不含 bash**（`createAgentSession({ tools })`）；这道边界曾经失效过——传了 pi SDK 不认的参数名 `allowedToolNames`，被静默丢弃，e2e 全绿但 agent 实际有 bash——现在的检查分两层：**声明层** `npm run check`（进程内断言 registry == 白名单）+ e2e 末尾断言 `/api/health` 报的工具集 == 白名单；**能力层** `npm run probe:tools`：真发请求，断言越界的零工具调用、干净的需求放行后 pi 会话**实际暴露**的工具集 == 白名单（health 的 `tools` 只是"上次暴露了什么"的声明，新起服务上是 `null`，不能当能力证据）。意图门卫是额外一层（省 token、防误操作），不是边界本身。生成的应用跑在 `sandbox="allow-scripts"` 的 opaque origin iframe 里，无法访问父页面；postMessage 校验 `event.source` | `npm run check` + `probe:tools` 29/29 + e2e「live server exposes exactly the agent tool allowlist (no bash)」+「source verified」 |
@@ -158,28 +172,35 @@ Express 5 (单进程)  ── 静态托管 web/dist
 ## 5. 目录
 
 ```
-server/        后端（见架构图）
-web/           React SPA（App / hooks / api / components×7）
+server/        后端：index / env / db / routes / kernel(pi 集成) / intent(门卫) / validate(QA) / publish(署名条) / seed(成品模板)
+web/           React SPA：App / hooks / api / types / locate(元素→源码行，纯函数) / theme / brand + components×11 + styles.css + css/{code-editor,race}.css
 scripts/
-  check-syntax.mjs   提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
-  check-tools.mjs    工具白名单闸门：用自己的 createAgentSession 实例断言 pi 暴露的 registry/active == AGENT_TOOLS、无 shell 工具；--live 再断言运行中服务 /api/health 的 toolsOk
-  key-leak-scan.mjs  推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-  e2e-browser.mjs    无头 Chrome CDP 验收（84 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
-  probe-intent.mjs    意图分类器探针（20 项）：规则层 + 模型层 + 出错按 unclear
-  probe-gate-api.mjs  意图门卫 API 探针（19 项）：拦截 / 放行 / 落库顺序 / 设计模式归属不绕过门卫
-  probe-tools.mjs     工具边界的能力探针（29 项）：点名 bash / 无关键词诱饵 / 干净需求 → pi 会话实际工具集 == 白名单
-  shoot-docs.mjs      笔试文档截图（7 张）：真跑 agent，建临时项目，结束时删
-  build.mjs          vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
-  deploy.mjs         本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
-  deploy-remote.sh   远端侧：探 docker → compose 或裸 node，原子换目录，等 health
+  check-syntax.mjs       提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
+  check-tools.mjs        工具白名单闸门：用自己的 createAgentSession 实例断言 pi 暴露的 registry/active == AGENT_TOOLS、无 shell 工具；--live 再断言运行中服务 /api/health 的 toolsOk
+  check-contrast.mjs     皮肤闸门：对比度 + 字面颜色扫描；check-contrast.mutations.mjs 注入 6 种缺陷验证闸门真能抓到
+  key-leak-scan.mjs      推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
+  lib/cdp.mjs            浏览器 e2e 共用的 CDP 传输层（含沙箱 iframe 的子 target 附加与上下文生命周期）；新写浏览器 e2e 一律用它
+  e2e-browser.mjs        无头 Chrome CDP 验收（87 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）
+  e2e-showcase.mjs / e2e-save-edit.mjs / e2e-edit-turn.mjs / e2e-theme.mjs / e2e-credit.mjs / e2e-locate.mjs / e2e-race-ui.mjs   分项真浏览器验收，见 §1 命令块的项数
+  probe-intent.mjs       意图分类器探针（24 项）：规则层 + 模型层 + 出错按 unclear + 空产出文案
+  probe-gate-api.mjs     意图门卫 API 探针（19 项）：拦截 / 放行 / 落库顺序 / 设计模式归属不绕过门卫
+  probe-tools.mjs        工具边界的能力探针（29 项）：点名 bash / 无关键词诱饵 / 干净需求 → pi 会话实际工具集 == 白名单
+  probe-save-edit.mjs / probe-export.mjs / probe-publish.mjs / probe-race.mjs   分项 REST 探针（25 / 18 / 24 / 17+2 项）
+  test-locate.mjs        元素 → 源码行定位的纯函数单测（17 项）
+  e2e-race.mjs           竞速 REST 端到端（33 项，真调模型）
+  shoot-docs.mjs         笔试文档截图：真跑 agent，建临时项目，结束时删
+  build.mjs              vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
+  deploy.mjs             本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
+  deploy-remote.sh       远端侧：探 docker → compose 或裸 node，原子换目录，等 health
+  smoke-deepseek.mjs     DeepSeek 连通性冒烟
 Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 叠加层起本机验收实例（:8788，数据卷 ./data-local-deploy，镜像构建已在 Docker Desktop 实测）
 .env.example
 ```
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用，e2e 84/84（2026-12-09 22:40 一轮全过，含门卫 8 项、设计师归属 2 项、末尾的「运行中服务实际工具集 == 白名单」断言；`npm run check` 的白名单闸门通过）。
-**意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20 · `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见笔试文档 §4.2 / §4.3。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用。最新全量回归见下方「验证记录（2026-12-10，`c5f94a1`）」。
+**意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20（当时 20 项，现为 24 项，见下方最新记录）· `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见笔试文档 §4.2 / §4.3。
 **工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在笔试文档 §4.3「踩过的坑」。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
@@ -187,6 +208,14 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 **成品模板 + 产物设计规范**：提交 `7bf7689`（`npm run e2e:showcase`）。
 **在线改代码存为新版本 + build/edit 双模式**：提交 `6407507`（`e2e:save` 30/30 · `probe:save` 25/25）。
 **两套皮肤 × 明暗外观**：提交 `e2e76e6`（`check:contrast` 224/224 + 变异 6/6 · `e2e:theme` 13/13）。早先"代码视图只读"的判断已推翻，理由见 ARCHITECTURE §11.1。
+**发布页署名条 + 发布对话框「下载 HTML」**：提交 `6b74008` / `6b1747f`（`probe:publish` 24 · `e2e:credit` 15 · `probe:export` 18）。导出和预览走同一个 `renderApp`，否决 ZIP 的理由见 ARCHITECTURE。
+**竞速 A|B + 选取元素定位源码 + 共享 CDP 测试传输层**：提交 `7d0ba7f`（`probe:race` 17 · `e2e:race` 33 · `e2e:race-ui` 47 · `test:locate` 17 · `e2e:locate` 24）。竞速的浏览器 e2e 抓到一个只有真人操作才会撞上的 bug：点「采用」后被弹回预览页——修法与理由见 ARCHITECTURE。
+**agent 没产出文件时不再静默**：提交 `c788211`（`e2e:no-version` 17/17，不调模型）。此前若一轮没写出任何文件，界面只显示"完成"、什么都不出现；现在给一句明确的说明 +「没产出新版本」标签，刷新后还在。同一次修掉"每轮结束后实时区和回放各画一遍"（`c788211` 时只覆盖正常结束，`7d4c94d` 补上停止这一支）。
+**停止 = 服务端真取消**：提交 `7d4c94d`（`e2e:stop` 22/22；把服务端的中止分支禁掉后恰好红 7 项，恢复后全绿）。此前点「停止」只是前端不听了，服务端会把这一轮跑完并落库——用户以为没改，实际改了。现在被中止的轮次不落版本，只落一条「已停止」气泡；前端轮询到服务端真正空闲再重载。为什么当初没做、漏了什么，见 ARCHITECTURE §11.12。
+**检查器误报修复 + 自测**：提交 `d19a80b`。`npm run check` 里的非 ASCII 扫描在 HEAD 上是红的（把 `server/intent.mjs` 里两处合法写法误报了）。修的是状态机本身而不是加豁免，并加 `scripts/test-strip-strings.mjs` 10 例钉住，已接进 `npm run check`。
+**竞速面板实时进度兜底**：提交 `c5f94a1`。竞速列在模型"只想不写"的窗口里只有「正在生成…」；现在按 工具调用 → 文本尾巴 → 「已执行 N 步」三级兜底，第三级是单调递增的计数，不依赖时序。
+
+**验证记录（2026-12-10，`c5f94a1`，全量回归）**：`npm run check` 全过（`tsc` + 状态机自测 10/10 + 工具白名单）· `npm run e2e` 87/87 · `e2e:showcase` 全过 · `probe:intent` 24/24 · `probe:gate` 19/19 · `probe:tools` 29/29 · `probe:save` 25/25 · `e2e:save` 30/30 · `e2e:theme` 13/13 · `e2e:credit` 15/15 · `e2e:edit` 10/10 · `probe:export` 18/18 · `probe:publish` 24/24 · `test:locate` 17/17 · `e2e:locate` 24/24 · `probe:race` 17 通过 / 0 失败 / 2 跳过 · `e2e:race` 33/33 · `e2e:race-ui` 47/47 · `e2e:no-version` 17/17 · `e2e:stop` 22/22（变异 15 过 / 7 红）· `check:contrast` 224/224 + 变异 6/6 · `scan:secrets` CLEAN。上一版验证记录（`7d0ba7f`）如实留档：`npm run e2e` 87/87 · `e2e:showcase` 全过 · `probe:intent` 20/20 · `probe:gate` 19/19 · `probe:tools` 29/29 · `probe:save` 25/25 · `e2e:save` 30/30 · `e2e:theme` 13/13 · `e2e:credit` 15/15 · `e2e:edit` 10/10 · `probe:export` 18/18 · `probe:publish` 24/24 · `test:locate` 17/17 · `e2e:locate` 24/24 · `probe:race` 17 通过 / 0 失败 / 2 跳过 · `e2e:race` 33/33 · `e2e:race-ui` 47/47 · `check:contrast` 224/224 + 变异 6/6 · `scan:secrets` CLEAN。两处如实记录：① 主 e2e 第一遍 86/87、第二遍 87/87，**失败的是哪一项没有留存**（第一遍只保留了过滤后的输出，完整日志被覆盖）——已把回归输出改为全量落盘到 `.tmp-reports/regress/`，再出现就能定位；② `npm run probe:intent` 此前缺 `--env-file=.env`，照 README 敲会因没有凭据而全部判 `unclear`，已修。
 
 **验证记录（2026-12-09，`7bf7689`）**：
 - 成品秒开实测（本机 `:8787`，`POST /api/showcase/:id` 5 次）：39–46ms（首次 96ms 含冷启动），`current_version=1`、`status=idle`，消息流恰好 1 条 `assistant/version`；缩略图 `GET /showcase/pomodoro/thumb` 15ms / 18 KB。开项目不调模型，DELETE 后 `data/work/<id>` 一并消失。
@@ -203,17 +232,18 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 
 **缺口（按优先级）**：
 
-1. 竞速模式（多模型并行生成、选优）。接口上 `run` 已按项目隔离，加一个 `race` 字段 + 前端 tab 即可。
-2. **回放的历史只有改动摘要，不是完整回答**（DB 没存 assistant 完整文本）；且回放的 `usage` 是零值 → `shouldCompact(0,…)` 恒 false，**长对话不会自动压缩**，最终撞上下文窗口。改法：`finish_turn` 落库时存完整文本 + `runTurn` 带出真实 usage。
-3. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
-4. **"可视化选取 → agent 真按选中元素改出新版本"没有端到端覆盖**：e2e 的 pick 段已验到「这一轮的工具卡归设计师」+ `intent.mode=design` 落库（`75a6d16`），但在首个工具卡出现后就停掉（有意为之，不浪费一轮生成）——"agent 真的只改了选中元素、产出新版本"这一步只有 `shoot-docs` 2d 段的真实轮次作旁证，没有断言。
-5. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
-6. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
-7. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
-8. `Dockerfile` 镜像构建已在本机 Docker Desktop 实测通过（见 §1「本机先验一遍 Docker 镜像」）；**没验的是 `scripts/deploy.mjs` → `deploy-remote.sh` 这条 ssh 远端链路本身**——它要在 Linux 服务器上才会真正跑（本机 sshd 是 Windows 的，`bash /opt/atoms/...` 和 `pkill` 语义都不同，拿它预演会验出一堆假问题）。
-9. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。**决定保留**：静态 PNG 要把 headless Chrome 放进服务端（镜像体积 + 中文字体），存版/发布时各截一次，平台换肤后图不跟，且验收方（glm）收不了图。项目数到上百时的正解是列表虚拟化（只渲染视口内的卡），比截图便宜且不引入新依赖。
-10. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
-11. **历史项目的消息流里留有修复前的 `bash` 事件**：工具白名单失效期间（见 §2「安全边界」），agent 在 2 个用户项目里成功执行过 3 次 bash。修的是边界，**没动用户数据**——这些事件在回放里仍能看到（显示为 `bash` 工具调用），是一段真实发生过的历史。要清的话是一条 SQL，但那会让回放和事实不一致。
+1. **回放的历史只有改动摘要，不是完整回答**（DB 没存 assistant 完整文本）；且回放的 `usage` 是零值 → `shouldCompact(0,…)` 恒 false，**长对话不会自动压缩**，最终撞上下文窗口。改法：`finish_turn` 落库时存完整文本 + `runTurn` 带出真实 usage。
+2. 回放的事件缺 `args`/路径细节（`tool_end` 只存了结果），活动卡回放比实时略糙。
+3. **"可视化选取 → agent 真按选中元素改出新版本"没有端到端覆盖**：e2e 的 pick 段已验到「这一轮的工具卡归设计师」+ `intent.mode=design` 落库（`75a6d16`），但在首个工具卡出现后就停掉（有意为之，不浪费一轮生成）——"agent 真的只改了选中元素、产出新版本"这一步只有 `shoot-docs` 2d 段的真实轮次作旁证，没有断言。
+4. 生成应用只能用 localStorage 桥；没有服务端 API（表单提交到后端等）。
+5. 思考过程只在实时运行时可见，刷新后不回放（有意不落库：每轮 600+ 条）。
+6. e2e 清理有缺口：探针项目的 run 未结束时 `DELETE` 得 409，错误被 `.catch(() => {})` 吞掉，会残留一个「e2e 桥探针」项目；且 e2e 会删掉所有建的项目，**DB 层无法事后审计**。
+7. `Dockerfile` 镜像构建已在本机 Docker Desktop 实测通过（见 §1「本机先验一遍 Docker 镜像」）；**没验的是 `scripts/deploy.mjs` → `deploy-remote.sh` 这条 ssh 远端链路本身**——它要在 Linux 服务器上才会真正跑（本机 sshd 是 Windows 的，`bash /opt/atoms/...` 和 `pkill` 语义都不同，拿它预演会验出一堆假问题）。
+8. **首页缩略图是 iframe 实时渲染，不是静态快照**：4 张成品卡 +「我的应用」每张项目卡各一个 iframe 文档实例（`sandbox=""` 不跑脚本，但文档要下载/解析/排版；`loading="lazy"` 只推迟首屏外的）。**决定保留**：静态 PNG 要把 headless Chrome 放进服务端（镜像体积 + 中文字体），存版/发布时各截一次，平台换肤后图不跟，且验收方（glm）收不了图。项目数到上百时的正解是列表虚拟化（只渲染视口内的卡），比截图便宜且不引入新依赖。
+9. **`messages` 表把 run 期间的事件也存了**（`plan` / `tool_end` / `validate` / `retry` / `error`，活动卡回放用；`text_delta` / `thinking_delta` / `tool_start` 只发不落库）。项目消息数随迭代轮次线性涨——每轮多 1 条 user + 每次工具调用 1 条 `tool_end` + 1–2 条 `validate` + 1 条 version，而 `GET /projects/:id` 每次进工作台全量拉、不分页。没做清理/归档策略。
+10. **历史项目的消息流里留有修复前的 `bash` 事件**：工具白名单失效期间（见 §2「安全边界」），agent 在 2 个用户项目里成功执行过 3 次 bash。修的是边界，**没动用户数据**——这些事件在回放里仍能看到（显示为 `bash` 工具调用），是一段真实发生过的历史。要清的话是一条 SQL，但那会让回放和事实不一致。
+11. **竞速的成本是双倍**（两条 lane 各跑一个完整 agent 会话），且两条 lane 用的是同一个模型——现在的差异来自采样随机性，不是"多模型"。真正的多模型竞速要等网关侧配好第二个稳定模型。竞速结果的 `kind:'race'` 消息在回放时可能排在一个尾部工具事件之前（事件落盘是 fire-and-forget），无害。
+12. **源码定位只看 `index.html`**：脚本生成的 DOM（例如 `app.js` 里拼出来的 `<li>`）和 CSS 规则查不到行号，chip 上会写明原因而不是猜。浏览器脚本里还有 8 个各自内联一份 CDP 连接代码，没迁到 `scripts/lib/cdp.mjs`（`e2e-browser` / `e2e-showcase` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` / `e2e-race` / `shoot-docs`；已迁的是 `e2e-locate` / `e2e-race-ui` / `e2e-stop` / `e2e-no-version`）。没迁不是难，是投入产出：它们现在稳定，迁一个就要整套重跑才算数，所以留给后面。
 
 **上一轮验证记录（2026-12-09，`8e81720`，可视化选取）**：e2e 36/36，连续 3 轮全过（日志 `data/e2e/run-fix1/2/3.log`，本地运行数据，不入库）。
 「clicked 选取 toggle」间歇失败的结论：3 轮均未复现（原始失败日志未保存）。根因判定为**路由切换时工作台整体重挂载的空窗**——`useProject` 的 load effect 先 `setProject(null)`（渲染「加载中…」，`.pick-toggle` 随之不在 DOM），要等 `GET /projects/:id` + `/files` 都回来才恢复；实测把该 GET 延迟 600ms，按钮就缺失 601–609ms，而 e2e 原先在 iframe 就绪后用一次性 `click` 找按钮，撞上空窗即失败。已把该步改成 `waitFor`（按钮存在且 `!disabled`）再点，并在失败时 dump 现场。
@@ -226,3 +256,5 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 - **加产物类型**：`validate.mjs` 当前只认 `index.html` 入口；要支持多页，在 `publish.mjs` 的路由里加 `<a>` 重写。
 - **换/加成品模板**：替换 `server/showcase/<id>.json`（从 `versions.files` 原样导出的 `{index.html, styles.css, app.js}`），在 `seed.mjs` 的 `SHOWCASE_META` 登记 id → 名称 / 描述 / 原始需求。启动时 `loadShowcase()` 读文件 + 过 `validateApp`，缺文件或校验不过就 `console.warn` 后跳过这张卡，不拖垮服务。前端不用改：首页列表来自 `GET /api/showcase`。
 - **多用户**：`projects.owner` + 中间件；所有 API 已经是 `/projects/:id/...` 形状，不用动路由。
+- **改"停止"的行为**（比如改成"后台跑完再提醒"）：要同时改两处——服务端 `routes.mjs` 里 `abortWhenClientGone(res)` 的两个调用点（`/run`、`/race`）和前端 `hooks.ts` 的 `stop` / `send` 的 `finally`。只改一边就会回到原来的 bug：界面说停了，服务端没停。取舍见 ARCHITECTURE §11.12。
+- **加一种"这轮没产出"的反馈**（例如校验不过时的专门文案）：文案放 `intent.mjs` 并从那里导出（和 `noVersionReply` / `ABORTED_REPLY` 同一处），不要写在路由里；前端 `hooks.ts` 的 `handleEvent` 加一个 `case`，把 `guarded: true` 和标签所需的字段填好即可，气泡的画法不用动（没有 `intent` 就显示「没产出新版本」，`stopped` 就显示「已停止」）。

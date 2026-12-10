@@ -1,6 +1,6 @@
 # TruenoWork 架构文档
 
-> 版本对应 `c788211`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
+> 版本对应 `c5f94a1`（2026-12-10）。本文只写"系统现在是什么样、为什么这样设计"；产品定位与交付状态见 [笔试文档](笔试-Atoms-Demo-***REMOVED***.md) 和 [README](../README.md)。
 > 写作原则：**每个模块都写"否决了什么"**。只写选型理由是面试话术；写清为什么不选另一条路，接手者才能重新做判断。
 
 ## 0. 一分钟读懂
@@ -110,12 +110,12 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 
 | 表 | 字段 | 说明 |
 |---|---|---|
-| `projects` | `id` (uuid) · `slug` (unique) · `name` · `prompt` · `status` (`idle`/`running`/`error`) · `current_version` · `created_at` · `updated_at` | `slug = slugify(name) + '-' + id 前 6 位`，用于公开页 |
+| `projects` | `id` (uuid) · `slug` (unique) · `name` · `prompt` · `status` (`idle`/`running`/`racing`) · `current_version` · `created_at` · `updated_at` | `slug = slugify(name) + '-' + id 前 6 位`，用于公开页 |
 | `versions` | `n` · `summary` · `files` (JSON) · `validation` (JSON) · `model` · `duration_ms` · `created_at` · `lane` (nullable) | `UNIQUE(project_id, n)`；`files` 是**完整快照**，不是增量；`lane` 为 `'A'`/`'B'` 表示这一版是竞速候选，`NULL` = 普通轮次 / 手动保存 / showcase |
 | `messages` | `role` (`user`/`assistant`/`event`) · `kind` (`text`/`plan`/`activity`/`version`/`race`/`race_pick`/`race_lane`/`error`…) · `content` (JSON) | `kind` 对 SSE 事件类型，落盘规则见 §8 |
 | `kv` | `(project_id, k)` 主键 · `v` · `updated_at` | 生成应用通过 `localStorage` 垫片写入的业务数据 |
 
-派生关系：`projects.current_version` 与 `status` 是**缓存**，真值在 `versions` 和 `run` 路由的 `running` 集合里。进程崩溃会留下 `status='running'` 的僵尸，所以启动时 `resetStaleRunning()` 一律复位为 `idle`。
+派生关系：`projects.current_version` 与 `status` 是**缓存**，真值在 `versions` 和 `run` 路由的 `running` 集合里。进程崩溃会留下 `status='running'` 的僵尸，所以启动时 `resetStaleRunning()` 一律复位为 `idle`。服务端从不写 `error`——出错的轮次照样回到 `idle`，错误只在消息里。前端的 `Project.status` 联合类型必须和这里一致，否则 `load()` 里和 `'racing'` 的比较会被 `tsc` 拦下（报 TS2367：类型上不存在这个值）——而 `vite build` 是只转译不查类型的，**这类错误只有 `npm run check` 抓得到**。
 
 **为什么 `lane` 放在 `versions` 表而不是单独的 race 表**：一条竞速 lane 的产物就是一个版本——完整的文件快照、摘要、校验结果、模型、耗时，字段和普通版本一模一样，只多一个"它是候选 A 还是 B"的标记。单独建一张 `races` 表就得把 `files` 再存一份或者用外键绕回来，预览、还原、版本列表全要多一个分支判断"这是不是竞速版本"。放在 `versions.lane` 上，这些路径**一行都不用改**：`listVersions` 多带一列，前端只在有值时画个徽标；`pick` 本质上就是一次带副作用的"还原到第 n 版"（同样把文件 seed 回主工作区）。未选中的那条 lane 也是一个真实版本，像任何历史版本一样可以还原——它不是"失败品"，只是没被选。列通过 `addColumnIfMissing('versions', 'lane', 'TEXT')` 加上，老库无感升级；可空是因为普通版本、手动保存、showcase 都没有 lane，用 `NULL` 而不是空串，前端 `row.lane ?? null` 一处归一。
 
@@ -241,13 +241,18 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | `version` | `version` `summary` `validation` `durationMs` `model` | 否（另存一条 `assistant/version`，并写 `versions` 表） | 本轮产出 |
 | `no_version` | `error` `text` | 否（另存一条 `assistant/text`，`guarded: true`、不带 `intent`） | 跑完但没有文件。`text` 是给用户看的完整说明（`noVersionReply` 生成），落库的就是这一句，刷新后照常显示。`error` 是兼容字段：原因短句，供脚本/调试读取 |
 | `error` | `message` | 否 | 只在直播里出现：没有 assistant 副本，刷新后查不到（§12 #11） |
-| `done` | `durationMs` | 否 | 流结束信号。**它不解锁输入框**——归约器只把 `live.done` 置真；输入框是在 fetch 的流真正关闭后、`send` 的 `finally` 把项目状态置回 `idle` 时才解锁的 |
+| `done` | `durationMs` | 否 | 流结束信号。**它不解锁输入框**——归约器只把 `live.done` 置真；输入框是在 fetch 的流真正关闭后、`send` 的 `finally` 把项目状态置回 `idle` 时才解锁的。被中止的轮次（§11.12）**不发** `done`，也不补发 `error`：前端已经断开，发了也没人收 |
 | `race_lane` | `lane` `ev`（一条完整的 `RunEvent`，不含 `race_lane`/`race_done`） | 是（`kind:'race_lane'`，**整条包装落盘**）；内层 `text_delta`/`thinking_delta`/`tool_start`/`done` 例外不落 | 仅 `/race`。两条 lane 共用一个流，每个事件包一层 `{type:'race_lane', lane, ev}` 再发，前端按 `lane` 分流到各自的列。落盘用同一个包装：回放时 `toActivity` 不认它 → 整组跳过，不会把两条 lane 的工具卡混成一条时间线 |
 | `race_done` | `lanes: [{lane, version, summary, durationMs, error}]` | 否（另存一条 `assistant/race`） | 仅 `/race`。两条 lane 都已收尾、版本都已落库。`version: null` 表示这条 lane 没产出文件，此时 `error` 一定非空（`NO_FILES_REASON` 或真实异常）——`pick` 接口靠 `picked.error` 判定不可采用并返回 409，所以这个字段是结构性的，不能为了"好看"清空。文案是中文：这一列直接展示给用户 |
 
 `/race` 里的 `start`/`intent`/`guarded`/`answered`/`error`/`done` 和 `/run` 完全一样，**不包 lane**——门卫判定的是"这一句 prompt 该不该做"，两条 lane 共享，前端也只在顶层处理一次。
 
 **落盘规则的真实边界**（以 `routes.mjs` 为准）：只有走 `emit()` 的事件会写 `messages(role:'event')`；`guarded`/`answered`/`version`/`no_version`/`error`/`done` 走的是裸 `send()`，不写事件行。其中 `guarded`/`answered`/`version`/`no_version` 的**内容**由同时写入的 assistant 消息承载，所以刷新后不丢；`no_version` 是 `c788211` 补上的——此前它和 `error` 一样没有副本，结果是"空产出"静默失败（见 §11.10）。只剩 `error` 仍是直播专属——代价是"上一轮为什么报错"刷新后查不到，换来的是不把瞬时错误当历史污染对话流。
+
+**落盘边界里两个容易想错的地方**（都被 `e2e:stop` 实测撞到过）：
+
+- `tool_start` 只发不存，`tool_end` 存。所以回放里只有**已经结束**的工具卡；一个被中止的工具没有 `tool_end`，刷新后不会出现——被停止的那一轮回放里只有那条「已停止」气泡，这正是想要的效果，但它是落盘规则的副产品，不是专门写的逻辑。
+- 被中止的轮次（§11.12）走的是和 `no_version` 同一条路：没有 `emit()` 出去的事件，只有一条另存的 `assistant/text`（`ABORTED_REPLY`，`guarded: true, stopped: true`）。
 
 竞速把这条边界再推了一步。`/race` 有两套发送器：顶层 `send()` 和按 lane 的 `emitFor(lane)`，后者发出去之前先包成 `race_lane`。落盘过滤和 `/run` 的 `emit` 一致（`text_delta`/`thinking_delta`/`tool_start`/`done` 不落），只是多套了一层包装。竞速的**结果**不走事件落盘，而是写一条 `role:'assistant', kind:'race', content:{lanes, prompt}`——前端回放据此画对比卡，不用把两条 lane 的事件再拼一遍。`pick` 同理写一条 `kind:'race_pick', content:{version, lane}`。这两条 assistant 消息都不对应任何 SSE 事件，纯粹是为了回放。
 
@@ -276,7 +281,7 @@ App
 
 前端源码（`web/`）：`App.tsx` `main.tsx` `hooks.ts` `api.ts` `locate.ts` `types.ts` `theme.ts` `brand.ts` `index.html` `styles.css` `vite.config.ts`；`components/` 下 `ActivityCard` `AssetsView` `ChatPanel` `CodeView` `Markdown` `PreviewPane` `ProjectList` `PublishDialog` `RacePanel` `ThemeSwitch` `VersionList`；`css/` 下 `code-editor.css` `race.css`。
 
-验证脚本（`scripts/`）分三类，`package.json` 里各对应一个 `npm run`：**REST 探针**（`probe-*.mjs`，不起浏览器，直接打 API）、**真浏览器 e2e**（`e2e-*.mjs`，起 headless Chrome 走 CDP）、**纯函数测试**（`test-locate.mjs`，只跑 `locate.ts`，毫秒级）。本轮新增 `probe-race.mjs`（竞速 REST）、`e2e-race.mjs`（竞速全流程 REST）、`e2e-race-ui.mjs`（竞速真浏览器）、`probe-export.mjs`（导出）、`e2e-locate.mjs` + `test-locate.mjs`（定位）。真浏览器脚本共用一份 CDP 传输层 `scripts/lib/cdp.mjs`（`launch` / `waitFor` / `inFrame` / `evaluate` …）；目前只有 `e2e-locate.mjs` 和 `e2e-race-ui.mjs` 迁过去了，早期的 `e2e-browser.mjs` / `e2e-edit-turn.mjs` / `e2e-save-edit.mjs` / `e2e-theme.mjs` / `e2e-credit.mjs` 以及截图用的 `shoot-docs.mjs` 仍各自内联一份"起 Chrome + 连 WebSocket"的代码（见 §12）。
+验证脚本（`scripts/`）分三类，`package.json` 里各对应一个 `npm run`：**REST 探针**（`probe-*.mjs`，不起浏览器，直接打 API）、**真浏览器 e2e**（`e2e-*.mjs`，起 headless Chrome 走 CDP）、**纯函数测试**（`test-locate.mjs`，只跑 `locate.ts`，毫秒级）和**检查器自测**（`test-strip-strings.mjs`，钉住 `check-syntax.mjs` 的字符串剥离状态机）。本轮新增 `probe-race.mjs`（竞速 REST）、`e2e-race.mjs`（竞速全流程 REST）、`e2e-race-ui.mjs`（竞速真浏览器）、`probe-export.mjs`（导出）、`e2e-locate.mjs` + `test-locate.mjs`（定位）、`e2e-stop.mjs`（停止 = 服务端取消，§11.12）、`e2e-no-version.mjs`（空产出反馈，§11.10，不调模型）。真浏览器脚本共用一份 CDP 传输层 `scripts/lib/cdp.mjs`（`launch` / `waitFor` / `inFrame` / `evaluate` …）；这一轮新写的四个脚本走它：`e2e-locate.mjs` / `e2e-race-ui.mjs` / `e2e-stop.mjs` / `e2e-no-version.mjs`（`git grep -l "lib/cdp.mjs" -- scripts` 可核对）；更早的 `e2e-browser.mjs` / `e2e-showcase.mjs` / `e2e-edit-turn.mjs` / `e2e-save-edit.mjs` / `e2e-theme.mjs` / `e2e-credit.mjs` / `e2e-race.mjs` 以及截图用的 `shoot-docs.mjs` 仍各自内联一份"起 Chrome + 连 WebSocket"的代码——没迁的原因不是技术，是每迁一个都要整套重跑一遍才算数，而它们本来就稳定（见 §12）。
 
 **样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局；`web/css/race.css` 只放竞速面板的两列布局。令牌与皮肤机制见 §11.3。
 
@@ -302,16 +307,14 @@ App
 **一轮的生命周期，以及 `live` 什么时候撤**（三个时间点，缺一个就出 bug）：
 
 1. `send` 发请求**之前**初始化 `live`（竞速时直接带上空的 `race`，两列「运行中」立刻出现）。
-2. 事件到达时走上面的归约；流关闭后 `send` 的 `finally` 把 `done` 置真、400ms 后 `load()`。
+2. 事件到达时走上面的归约；流关闭后 `send` 的 `finally` 把 `done` 置真。正常结束时 400ms 后 `load()`；**用户点停止时改为轮询到服务端 `idle` 再 `load()`**（`waitUntilIdle`，见 §11.12）。
 3. `load()` 成功拉回消息后执行 `setLive((L) => (L?.done ? null : L))`——**只有 `done` 的轮次才撤**。理由：流自然结束 ⇒ 服务端已经把本轮的消息/版本落库 ⇒ 刚拉回来的 `messages` 就是它的回放，实时区再留着就是画第二遍（活动卡和气泡各重复一份，直到切换项目）。这条在 `c788211` 才修，之前每一轮都会重复渲染，只是没人回头看。
 
 为什么只认 `done` 一个条件、不加别的判断：
 
 - **不在 `done` 事件里、也不在 `finally` 里直接撤**——那时 `load()` 还没返回，实时区一撤、回放还没到，中间有约 400ms 的空白闪烁。
 - **不用 `if (!abortRef.current)` 之类的"有没有在跑"判断**——`done` 已经覆盖了"上一轮的延迟 `load()` 晚于新一轮 `send` 返回"的竞争：那时新的 `live.done` 是 `false`，不会被误撤。
-- **用户点「停止」的轮次不撤**：`stop` 只是 `abort()` 前端 fetch，`done` 事件到不了；而服务端**并不会因此取消这一轮**（`runTurn` 不监听客户端断开），它会跑完并落库。此时实时区是用户仅有的"我看到了什么"，撤掉就只剩一个突然出现的结果。
-
-最后一条是一个**已知缺口**而不是设计：停止之后前端不会再主动 `load()`，服务端稍后落库的结果要到下一次刷新/切项目才出现（§12 #18）。
+- **用户点「停止」的轮次同样置 `done`、同样撤**（`7d4c94d`）：停止现在是服务端真取消（§11.12），被中止的轮次不会产出新版本，只会落一条「已停止」气泡；`send` 的 `finally` 里两个分支都置 `done`，所以 `load()` 里那一条规则同时覆盖正常结束和停止。半截的实时区不保留——它和落库的「已停止」气泡并排会画两份，而且没收到 `tool_end` 的工具卡会永远转圈。
 
 **为什么 `race_lane` 要包一层而不是把 lane 做成字段**：两条 lane 共用一个 SSE 连接，事件交错到达。如果 `text_delta` 直接带 `lane` 字段，`handleEvent` 每个普通事件的 `case` 都要多一个"这是哪条 lane"的分叉，而且 `/run` 路径也会被牵连。包成 `{type:'race_lane', lane, ev}` 之后，顶层只有一个 `case` 拆包，按 lane 分流到各自的列；内层的事件类型原封不动，和 `/run` 的 reducer 一行不差。
 
@@ -511,7 +514,7 @@ App
 
 **否决**：Playwright / Puppeteer（两个都是几十 MB 的依赖树，本项目 Chrome 自带 CDP 就够，`WebSocket` 客户端 Node 22 原生有、不用装 `ws`）；每个脚本继续各抄一份（五个脚本五份坑，改一个连接细节要改五处）；用父页面 `iframe.contentWindow` 操作预览（被 `sandbox` 挡住，这正是 §10 的安全边界——e2e 不该绕过它）。
 
-**验收**：`e2e-locate` 24/24、`e2e-race-ui` 47/47 都跑在 `lib/cdp.mjs` 上；两者连的 Chrome 路径、窗口大小、轮询间隔一致。
+**验收**：`e2e-locate` 24/0、`e2e-race-ui` 47/0 都跑在 `lib/cdp.mjs` 上；两者连的 Chrome 路径、窗口大小、轮询间隔一致。
 
 **没做**：早期五个脚本 + `shoot-docs.mjs` 仍内联（§12 #16）；没有做成 npm 包（两份消费者不够格）。
 
@@ -587,15 +590,111 @@ App
 - **为什么只认 `done`**：`done` 是"流自然结束"的唯一证据——服务端只有落库之后才会发 `done` 并关流，所以 `done` 为真就意味着回放是完整的，`live` 可以安全让位。
 - **为什么不再加判断**：曾经考虑过在 `finally` 里加 `if (!abortRef.current) setLive(null)`——`finally` 里刚把 `abortRef.current` 置空，这个条件恒真，等于直接在 `finally` 里撤，又回到 400ms 空白。另一个担心是竞争：上一轮延迟的 `load()` 晚于新一轮的 `send` 返回。这时新的 `live.done` 是 `false`，不会被误撤——`done` 这一个条件已经覆盖了它。
 
-**用户点「停止」的轮次故意不撤**。`stop` 只是 `abort()` 前端的 fetch，`done` 事件到不了；而服务端**不会因此取消这一轮**——`clientGone(res)` 只接在门卫的分类调用上，`runTurn` 不接收任何 signal。它会跑完、落库、正常返回。此时实时区是用户仅有的"我刚才看到了什么"，撤掉就只剩一个突然冒出来的结果。这是一个有意的保守选择，但它留下一个缺口：前端不会再主动 `load()`，服务端稍后落库的结果要到下一次刷新或切项目才出现（§12 #18）。
+**用户点「停止」的轮次：现在也置 `done`，走同一条规则**（`7d4c94d`）。`c788211` 时这里是"故意不撤"——当时停止只是中断前端 fetch，服务端会跑完并落库，实时区是用户仅有的"我看到了什么"。停止改成服务端真取消之后（§11.12），这个理由不成立了：被中止的轮次不落版本，只落一条「已停止」气泡，`send` 的 `finally` 两个分支都置 `done`，`load()` 撤实时区、回放给出那条气泡。
 
-**否决**：在 `done` 事件里撤（400ms 空白）；在 `finally` 里撤（同上，外加和延迟 `load()` 的顺序不确定）；给 `live` 加一个 `replacedBy` 字段去和 `messages` 做关联（多一份状态，解决的是同一个问题）。
+**否决**：在 `done` 事件里撤（400ms 空白）；在 `finally` 里撤（同上，外加和延迟 `load()` 的顺序不确定）；给 `live` 加一个 `replacedBy` 字段去和 `messages` 做关联（多一份状态，解决的是同一个问题）；**停止后保留半截实时区**（和落库的「已停止」气泡并排画两份；没收到 `tool_end` 的工具卡会永远转圈——被中止时正在跑的那个工具多半来不及发 `tool_end`——`e2e:stop` 每次以 info 行打印 start/end 计数，不固定、不作断言）。
 
-**验收**：`npm run e2e:no-version` 里「收尾后 done 的 live 被撤」「气泡没有残留」两条。变异验证见 §11.10 末尾。**没测的**：真实的"实时 + 回放并存"没有被自动化复现过（垫片不落库，回放气泡恒为 0）；上面两条断言钉住的是它的**充分条件**——`load()` 返回后 `live` 为空。
+**验收**：`npm run e2e:no-version` 里「收尾后 done 的 live 被撤」「气泡没有残留」两条；停止这一支由 `npm run e2e:stop` 的「实时区撤掉、没有残留转圈」「刷新后没有实时区」两条钉住。变异验证见 §11.10 末尾。**没测的**：真实的"实时 + 回放并存"没有被 `e2e:no-version` 自动化复现过（垫片不落库，回放气泡恒为 0），但 `e2e:stop` 是真落库的，它断言的正是"停止后实时区为空、回放里恰有一条气泡"。
 
 **为什么其它套件没红也没绿**：`e2e-browser` 87/87、`e2e-edit-turn` 10/10、`e2e-race-ui` 47/47 在这次修改前后结果相同。它们里有不少**计数**断言，但数的对象都不是"这一轮的实时区"——`.versions li.version`、`.race-lane`（两列）、控制台错误数；没有一条在轮次结束后断言 `.live-turn` 不存在，所以对"多画一遍"不敏感。要让它们也防这一类，得把"轮次结束后 `.live-turn` 不存在"加成通用收尾断言；**没加**，先记在这里。
 
-上面 §11.1–§11.11 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
+#### §11.12 停止 = 服务端真取消（`7d4c94d`）
+
+**背景**：点「停止」原来只是中断前端的 fetch。服务端感知不到，会把这一轮跑完、落库。用户以为"停了就没改"，实际应用已经被改了（旧 §12 #18）。§11.11 旧版还把"保留半截实时区"建立在这个事实上——所以要一起改。
+
+**此前的判断错在哪**：当时写的是"`runTurn` 不接收 signal"，并据此认为"要做真取消，得先让 `prompt()` 支持 `signal`"。核对已安装的 pi 0.73 源码后，事实是：
+
+- `session.prompt(text, options)` 的 `PromptOptions` **没有** `signal`——这条路确实不通，这一半没错；
+- 但取消的入口不是 signal，而是 `await session.abort()`（内部 `abortRetry()` → `agent.abort()` → `await agent.waitForIdle()`）；
+- **`prompt()` 在 abort 之后是正常 resolve 的**，不抛异常。唯一的凭据是 `message_end` 事件里 `message.stopReason === 'aborted'`；
+- `agent.abort()` 在这一轮**还没开始**时（`session` 已创建、`prompt()` 还没调用）是空操作——所以"创建 session 的窗口里客户端断开"要单独用一次 `isCancelled()` 检查堵住。
+
+**取舍**：`runTurn` 增加两个可选入参，形成一份两件套的取消句柄，`/run` 和 `/race` 共用：
+
+| 入参 | 堵住的时间窗口 | 做法 |
+|---|---|---|
+| `onSession(session)` | 轮次进行中 | `runTurn` 一创建 `session` 就交出来；调用方在 `res.on('close')` 且 `!res.writableEnded` 时对它调 `abort()` |
+| `isCancelled()` | `session` 创建期间（`abort()` 此时是空操作） | 紧挨着 `session.prompt()` 之前检查，为真则整个跳过并返回 `aborted: true` |
+
+轮次内是否真的被中止，由 `runTurn` 自己订阅的 `message_end`（`stopReason === 'aborted'`）判定并随结果返回 `aborted`——不靠调用方去猜。
+
+**落盘语义**：
+
+- 被中止的轮次**不落版本**。工作区在每轮开始时由 `seedWorkspace` 按当前版本重新铺一遍，所以写到一半的文件不会在下一轮里"漏"成基线。
+- 落**恰好一条** `assistant/text` 气泡，内容是 `intent.mjs` 的 `ABORTED_REPLY`，带 `guarded: true, stopped: true` → 前端 `guardTag` 显示「已停止」。为什么必须落：不落的话刷新之后这一轮凭空消失，用户看到的是"我发了消息、什么都没发生"。
+- 竞速：两条 lane 共用一个 `res`，停止时两个 session 一起 `abort` ⇒ 整场竞速作废，落**一条**「已停止」气泡，不落 `assistant/race` 消息，也不移动 `current_version`。
+- `/run` 被中止时不再补发尾部的 `error` / `done`。
+- 门卫和问答分支不受影响：它们不创建 session，照常结束。
+- 客户端直接断开（关标签页）和点停止同一待遇——靠 `res` 的 `close` 事件，用 `writableEnded` 把"正常写完"和"客户端走了"区分开（`res.end()` 会同步置 `writableEnded`，所以正常结束不会误判成取消）。
+
+**取消句柄为什么是 `Set` 而不是单个槽位**：`/race` 一个请求里有两条并发 lane、两个 session。单个槽位会被后创建的覆盖，先创建的那条永远取消不掉。
+
+**`send` 守卫**：两个 SSE writer 都加了 `if (res.writableEnded || res.destroyed) return;`。要说清楚它**不是**稳定性修复——实测过，往客户端已断开的 `res` 上 `write` 不抛异常（返回 `false`），Node 会自己丢弃。守卫买到的是两件小事：流没了之后不再做无谓的 `JSON.stringify`，以及"取消之后不再发事件"这条语义写在明处。守卫看的是 `res` 的状态而不是取消句柄，因为 `stop` 是在门卫之后的 agent 分支里才创建的，而 `send` 在门卫之前就要用。
+
+**前端为什么不能立刻 `load()`**：浏览器 `abort()` fetch 的那一刻，服务端还卡在 `abort()` → `waitForIdle()` 里收尾。只隔 400ms 的单次 `load()` 会落在服务端**还是 `running` 的时候**——而 `load()` 里本来有一个"服务重启后的兜底"（请求时没有在跑的流、却读到 `running`，就当它 `idle`），此时会把假 `idle` 画到界面上，下一次发送就吃 409。所以停止分支改用 `waitUntilIdle`：每 600ms 轮询 `GET /api/projects/:id`，直到 `status` 回到非 `running`/`racing`（上限 20s），**然后**才 `load()`；并且那个重启兜底加了 `abortRef.current === null` 的前提，正在停止时不会被触发。
+
+**否决**：
+
+- **只做前端"转后台"**（保留 `live`、轮询到 `idle`）：改动最小，但服务端照旧把一轮跑完，token 照烧——竞速时烧两份；"停止"这个词名不副实。
+- **立刻把项目置 `idle`**：界面好看，但是假 `idle`，下一次发送 409（已知的时序坑）。
+- **中止后不落任何消息**：最省事，但刷新后这一轮消失（见上）。
+- **中止时落一条 `error`**：用户主动做的事不是错误；红色卡片会把"我点了停止"渲染成"出了问题"。
+- **保留半截实时区**：见 §11.11。
+
+**验收**：`npm run e2e:stop`（真 Chrome + 一次真实模型轮次，`1.2s` 后掐断），22 项：点停止前服务端确实还在 `running`（**不满足则这条 FAIL，整个测试作废**，而不是放水通过）→ 按钮变禁用的「正在停止…」→ 停止键消失、发送键回来、输入框解锁 → 实时区撤除且无残留转圈 → 服务端 `idle` → `current_version` 与版本数不变 → 恰好一条 `stopped` 气泡且正文 === `ABORTED_REPLY` → 无新增 `version` 消息 → 页面「已停止」标签恰一份 → 刷新后气泡仍在、实时区为空 → 临时项目已删。
+
+**变异验证**：把 `/run` 里 `if (result.aborted)` 改成 `if (false)`，`e2e:stop` 恰好红 7 条（15 过 / 7 红）：`cv=2`（半成品被落成了版本——正是这个 bug 本身）、`stopped` 气泡 `count=0`、正文不符、`version` 消息 +1、无「已停止」标签 ×3。恢复后 22/0。
+
+**没测的**：`/race` 进行中点停止没有被自动化覆盖（要多烧两条真实轮次，而且断言只能靠时序）。它的落库分支和 `/run` 不同（集中在一处 `settled.some(aborted)`），目前只有代码审读。
+
+**仍然存在的限制**：`waitUntilIdle` 的 20s 上限到了而服务端还在收尾时，会退回单次 `load()`，此时重启兜底仍可能画出假 `idle`（§12 #19）。
+
+#### §11.13 检查器自己也要有测试（`d19a80b`）
+
+**背景**：`npm run check` 里的非 ASCII 扫描（`check-syntax.mjs` 的 `stripStringsAndComments`，把注释 / 字符串 / 模板串 / 正则剥掉之后再看代码区有没有中文）在本机 HEAD 上是**红的**——两处误报，都在 `server/intent.mjs`：
+
+- `return /^\[选中元素 /.test(x)`：判定"下一个 `/` 是正则还是除法"靠的是 `/\breturn$/.test(out)`，而 `out` 以 `return `（带尾空格）结尾时 `$` 不匹配 → 正则被当除法 → 里面的中文被当成代码里的非 ASCII。
+- `${…}` 里再嵌一层模板串：`` …${x ? `（${y}）` : ''}… ``。只靠"遇反引号就结束模板"，内层的结束反引号会把外层一并结束，后面的中文正文（`guardReply`）被当成代码。
+
+红色闸门比没有闸门更糟：它教所有人忽略闸门。这台机器上它红了一整夜，期间所有"check 通过"的说法都是假的。
+
+**选择**：修状态机本身——`return` 的判定改成容忍尾随空白（`/\breturn\s*$/`）；`${` 用一个栈记账（`tplStack[i]` = 第 i 层表达式里尚未闭合的 `{` 数，`}` 先抵表达式自己的块，抵完了才回到模板）。**不加豁免**：豁免文件里的路径就是下一个漏网之处。
+
+**为什么要有自测**：状态机的每次改动都可能"误报消失但真错误也漏了"。所以配一个纯函数用例集 `scripts/test-strip-strings.mjs`（10 例，毫秒级），分两类：**不该报的**（串 / 注释 / 正则 / 模板里的中文，含上面两个真实误报）与**必须报的**（代码里的非 ASCII 标识符——防止把状态机改得太宽松）。它被串进 `npm run check`：`check-syntax → test-strip-strings → check-tools`，闸门自己先过一遍才轮到业务代码。
+
+**同一类坑，另一个实例**：`vite build` 只转译不查类型。前端 `Project.status` 的联合类型漏了一个值时，构建照样通过，只有 `tsc --noEmit` 报 `TS2367`。所以类型闸门只能是 `npm run check`（里面有 `tsc --noEmit`），**"构建通过"不是类型正确的证据**。（哪个提交引入的类型错误没有查证，这里不归因。）
+
+**否决**：
+
+- **把误报行加进豁免名单**：改动最小，但状态机仍然坏着，下一个合法写法又会红，名单越养越长。
+- **只修不自测**：当时绿了，下次有人动状态机又会悄悄回到"全绿但漏报"。
+- **换成 ESLint / TypeScript 编译器做这件事**：非 ASCII 扫描要的是"代码区有没有中文"这件很窄的事，为一个规则引一整套 lint 是另一类依赖；状态机 70 行、可读、可测，够用。
+
+**验收**：`node scripts/test-strip-strings.mjs` → `=== 10/10 state-machine cases passed ===`；`npm run check` 三段全过；两处曾误报的写法在 `server/intent.mjs` 里原样保留（修复前后该文件未改，改的是检查器——`git show --stat d19a80b` 可核对）。
+
+#### §11.14 竞速面板的"最近动态"要有不依赖时序的兜底（`c5f94a1`）
+
+**背景**：竞速进行中每列底部显示"最近动态"。原来只有一级：有工具在调就显示 `调用 <tool>`，否则显示回复文本的尾巴。问题：`tool` 只在调用期间有值（`read` / `edit` 往往几百毫秒就完），而竞速的 lane **不带思考流**（`LaneLive` 没有 `thinking`，归约器也不给 lane 累加 thinking）——模型思考为主的那段时间里，一列是空的，看起来像卡死。e2e 轮询一个选择器等它出现，就随机超时。
+
+**选择**：三级兜底，全部来自已有状态、不新增字段：
+
+1. `live.tool` → `调用 <tool>`
+2. `live.text` 的尾巴（最后 80 字）
+3. `已执行 ${toolCount} 步`——`toolCount` 是归约器在 `tool_start` 时 `+1` 的计数，**单调递增**，只要这一列开始干活就一定 > 0。
+
+**为什么第三级不能省**：它把"面板有没有在动"从一个**时序依赖**的信号（此刻是否有工具在调）换成一个**单调**的信号（已经做过几步）。e2e 断言 `.race-snippet` 存在，就不再要求"恰好抓到工具调用中"。
+
+**否决**：
+
+- **给 lane 也接上思考流**：信息更多，但两列并排没有放思考块的地方；要改归约器、类型、面板三处，换来的只是一行尾巴。
+- **加一个只在测试时才有的 `data-*` 属性 / class**：测试专用钩子进了产品代码，就是"为了让测试绿"的代码（和恒真断言同罪）。
+- **保留原选择器、放宽超时**：`e2e-race-ui` 那条断言原来等的是 `.race-progress`——**面板里根本没有这个 class**，那一半是恒假条件；放宽超时只是把随机超时变成长随机超时。正确做法是先 `grep` 选择器，再改断言。
+
+**教训（已进流程）**：信任任何 e2e 选择器之前，先对整个 `web/` 树 `grep` 一遍。`e2e-race-ui.mjs` 那条断言旁留了注释说明为什么不再写 `.race-progress`。
+
+**验收**：`npm run e2e:race-ui` 47 过 / 0 败（两次真实模型轮次）。这条兜底**没有做变异验证**（去掉第三级再跑，要再烧两次真实轮次）；加上兜底之前的那次失败跑也没有留档，所以这里不引用"改前 N/M"。
+
+上面 §11.1–§11.14 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
 
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|
@@ -604,7 +703,8 @@ App
 | 改"一轮怎么干活"的流程 | `kernel.mjs` 的 `HOW_TO_WORK.build` / `HOW_TO_WORK.edit` | build 与 edit 两套提示词只在流程段不同，其余共用 `SYSTEM_PROMPT_BASE` |
 | 调整门卫判定的口径 | `intent.mjs` 的 `CLASSIFY_PROMPT` / `TRIVIAL_RE` / `INJECTION_RE` | 策略全在一个文件；`kernel` 不知道门卫存在 |
 | 增删 QA 规则 | `validate.mjs` 的 `validateApp` | 工具 `validate_app`、手动存版接口、发布接口调的是同一个函数，不存在两套标准 |
-| 加一种 SSE 事件 | 后端 `emit` 一处 + `hooks.ts` 的 `handleEvent` 一个 `case` | 归约器是唯一消费入口 |
+| 加一种 SSE 事件 | 后端 `emit` 一处 + `hooks.ts` 的 `handleEvent` 一个 `case` | 归约器是唯一消费入口。**先决定它落不落盘**：走 `emit()` 的会写一条 `messages(role:'event')`，裸 `send()` 的不写；要"刷新后还在"就得另存一份 assistant 消息（`version` / `no_version` / 停止气泡都是这么做的） |
+| 改"停止"的语义（比如改成"跑完但收起"） | `routes.mjs` 里 `abortWhenClientGone` 的两个调用点 + `hooks.ts` 的 `stop` / `send` 的 `finally` | 服务端取消句柄（`onSession` + `isCancelled`）是 `runTurn` 的入参契约，`kernel.mjs` 不知道谁在取消；前端只有 `stop` 和 `finally` 两个分支知道"这一轮是用户掐的"。**两处要一起改**——只改一边就是 §12 #18 的旧 bug（界面说停了，服务端没停） |
 | 加一种角色的呈现 | `ActivityCard.tsx` 的 `TOOL_ROLE` / `STAGE_META` + CSS 一个 `--<role>` 令牌 | 归属规则在服务端，前端只查表 |
 | 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3） |
 | 换模型 | 环境变量（`DEEPSEEK_API_KEY` / `ATOMS_MODEL` / `ATOMS_GATEWAY_URL`） | `resolveProvider` 是唯一读凭据的地方 |
@@ -660,7 +760,7 @@ App
 | 两套皮肤 × 明暗 | — | **已做**（§11.3）：令牌 + 对比度闸门 |
 | 首页缩略图 | Atoms / Lovable | **已做**：iframe 实时渲染 `mode:'thumb'`（静态截图被否决，见 §12 #12） |
 | 发布页署名 | Atoms / Lovable | **已做**（§11.4）：shadow DOM + 宿主内联 `!important` |
-| 竞速模式（多方案择优） | Atoms Race | **已做**（§11.5）：A / B 两条 lane 并行、一个 SSE 流、人选后 `pick`；成本双倍，开关上写明。REST 33/33、真浏览器 47/47 |
+| 竞速模式（多方案择优） | Atoms Race | **已做**（§11.5）：A / B 两条 lane 并行、一个 SSE 流、人选后 `pick`；成本双倍，开关上写明。REST 33/0、真浏览器 47/0 |
 | 选中元素 → 源码行定位 | Atoms / Lovable | **已做，且会诚实失败**（§11.6）：纯函数映射到 `index.html` 行号，chip 一键跳转高亮；脚本生成的元素 / 多处匹配 / 无标记三种情况**明说不定位**，绝不猜行号。只覆盖 `index.html` |
 | 下载单文件 HTML | Atoms / Lovable | **已做**（§11.8）：`GET /export`，与预览同一份渲染逻辑，不带 bootstrap |
 | 域名 / 下线 / GitHub 同步 | 三家都有 | 不做：依赖外部服务，部署由他人负责 |
@@ -689,8 +789,10 @@ App
 | 13 | 竞速一轮 = 双倍 token，且没有配额护栏 | 用户连点几次竞速，账单是普通轮的两倍；网关限流时两条 lane 可能一条成功一条 429 | **决定接受**：这是产品事实，开关的 tooltip 和输入框占位都写明"消耗双倍 token"。要加护栏的话落在 `routes.mjs` 的 `/race` 入口——按项目或按天计数，超了 429；不建议在前端拦（刷新就绕过） |
 | 14 | 竞速 lane 的事件**全部落盘**，但回放时整组跳过 | `messages` 表里一轮竞速多几十行 `event/race_lane`（两条 lane 的工具卡都在），前端 `toActivity` 不认它们，只画 `assistant/race` 结果卡；刷新后看不到两条 lane 各自跑了什么工具 | 若要回放 lane 过程：`ChatPanel` 给 `RaceCard` 加一个可展开的活动列表，按 `lane` 分组读 `event/race_lane`——数据已经在，只差呈现。若要省空间：`/race` 的 `emitFor` 里只落 `tool_start`/`tool_end`/`validate`，和 #3 一起决定 |
 | 15 | 定位只覆盖 `index.html`，不映射 JS 生成的 DOM | 产物里由 `app.js` 动态创建的元素（列表项、弹层）选中后 chip 显示"脚本生成的元素 · 源码在 `app.js`"，**没有行号**；`styles.css` 里的规则也定位不到 | 映射 JS 生成 DOM → 源码行被否决为范围蔓延（§11.6）。真要做：`locate.ts` 加一个 `app.js` 的 `insertAdjacentHTML` / `createElement` 调用点索引，仍是纯函数 |
-| 16 | 早期浏览器 e2e 脚本未迁到 `scripts/lib/cdp.mjs` | `e2e-browser` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` / `shoot-docs` 各自内联一份 CDP 连接，§11.7 记的三个坑（先发请求后装回调、回调异常杀进程、子 target）在它们里**仍然存在**；改一处连接细节要改六处 | 迁移是机械活：每个脚本把"起 Chrome + WebSocket + 消息分发"换成 `launch({port, tag})`，断言部分不动。迁完才能把那三处防御从"每个脚本记得写"变成"传输层保证" |
+| 16 | 早期浏览器脚本未迁到 `scripts/lib/cdp.mjs` | `e2e-browser` / `e2e-showcase` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` / `e2e-race` / `shoot-docs` 共 8 个各自内联一份 CDP 连接（已迁的 4 个见 §9，`git grep -l "lib/cdp.mjs" -- scripts` 可核对）；改一处连接细节要改多处，§11.7 记的三个坑也无法由传输层统一保证 | 迁移是机械活：每个脚本把"起 Chrome + WebSocket + 消息分发"换成 `launch({port, tag})`，断言部分不动，但每迁一个都要整套重跑才算数。没迁不是因为难，是投入产出：它们现在稳定，而 `e2e-browser` 一套要 40s |
 | 17 | 竞速结果不进模型历史 | `buildHistory` 只认 user / `version` / `text` 三类，`kind:'race'` / `race_pick` / `race_lane` 全部丢弃。后果：用户选了 A 之后下一轮 `/run`，模型**不知道 B 曾存在、也不知道这一版来自竞速**——它只看到 `pick` 之后 `current_version` 对应的文件。目前无害（`pick` 不写 `kind:'version'`，但下一轮 agent 以工作区为准），但模型无法引用"另一个方案里那个布局" | `routes.mjs` 的 `buildHistory` 加一个分支：`assistant/race` → 把两条 lane 的 `summary` 以 `[方案 A] … / [方案 B] …` 拼成一条 assistant 文本，`race_pick` → `（已采用 A）`。**要先决定粒度**（§11.9），不要顺手加 |
-| 18 | 点「停止」之后，服务端这一轮的结果要刷新才看得到 | `stop` 只中断前端 fetch；`runTurn` 不接收 signal，会跑完并落库。前端因为没有 `done` 事件，既不撤 `live` 也不再 `load()`——实时区停在被打断的那一刻，而服务端稍后写入的新版本、新消息要到刷新或切项目才出现。用户以为"停了就没改"，实际可能已经改了 | 两个方向，选一个：(a) 服务端真取消——`res.on('close')` 时调 `await session.abort()`（pi 0.73 的 `AgentSession.abort()`："Abort current operation and wait for agent to become idle"；注意 `prompt(text, options)` 的 `PromptOptions` **没有** `signal` 字段，别往那儿传），中断时**不落库**；`session` 目前建在 `runTurn` 内部，要先把 abort 通道从路由传进去。(b) 前端不取消、只转后台——`stop` 之后保留 `live` 并轮询 `GET /api/projects/:id` 的 `status`，回到 `idle` 时 `load()`。(b) 改动小且不改语义，但"停止"这个名字就在说谎，按钮文案得改成"收起"；(a) 诚实但要处理"写到一半的文件"（临时工作区让这件事可控）。**没做**，因为两条都要改语义，不适合半夜顺手加 |
+| 18 | ~~点「停止」之后，服务端这一轮的结果要刷新才看得到~~ **已修**（`7d4c94d`，见 §11.12） | 停止现在是服务端真取消：被中止的轮次不落版本，只落一条「已停止」气泡；前端轮询到服务端 `idle` 再重载。验收 `npm run e2e:stop` 22 项，变异验证 7 红 | 保留这一行是为了记录当初为什么没做：当时的判断是"真取消要 `prompt()` 支持 signal，而它没有"，于是停在了方案对比上。漏掉的是——取消入口本来就是 `session.abort()`，`prompt()` 在 abort 后正常 resolve，凭据是 `message_end` 的 `stopReason:'aborted'`。**教训：否定一条路之前，先把库里实际的取消 API 读一遍，而不是只读自己想用的那个参数** |
+| 19 | `waitUntilIdle` 的 20s 上限到了、服务端仍在收尾时，会画出假 `idle` | 停止后前端每 600ms 轮询到 `idle`（上限 20s）。极端情况（模型重试中、`waitForIdle` 很慢）下上限先到，于是退回单次 `load()`，而 `load()` 的"服务重启后兜底"会把仍在 `running` 的项目画成 `idle`——下一次发送 409。日常轮次到不了 20s，但"到不了"没有实测数据支撑 | 兜底改成"读到的 `running` 持续超过 N 秒才当作重启遗留"，而不是"请求时没有在跑的流就当 `idle`"。这样不需要在 `load()` 里区分"正在停止"和"刚刷新" |
+| 20 | 竞速进行中点「停止」没有自动化覆盖 | `/race` 的中止分支（两条 lane 一起 `abort`，落**一条**「已停止」气泡，不落 `assistant/race`）只有代码审读。普通 `/run` 的同一条链路由 `e2e:stop` 钉住，`/race` 独有的是 `settled.some(aborted)` 之后的提前 `return` | 加一个 `e2e:stop-race`：发竞速 → 1s 后点停止 → 断言只有一条 `stopped` 气泡、没有 `kind:'race'`、`current_version` 不变。每次烧两条真实轮次，所以不进常规回归 |
 
 其中 **#2** 值得单独说：这是目前最可能被真实使用撞到的限制。现在的项目对话都不长，所以没有暴露；一旦有人在一个项目里聊上几十轮，每轮都会把整段历史重新发给模型。修起来很简单，但窗口大小需要实测——窗口太小，agent 会忘记自己三轮前定的架构。
