@@ -71,7 +71,7 @@ npm run e2e:race             # 33 项：真调模型跑一次竞速 → 两个�
 npm run e2e:race-ui          # 47 项：真浏览器竞速全流程（开关 → 并排两列实时过程 → 采用 → 不弹回预览 → 刷新保持）；每跑一次 = 两个真实模型会话
 npm run e2e:no-version       # 17 项：真浏览器 + fetch 垫片回放 SSE（不调模型）：agent 没产出文件时给一句说明 +「没产出新版本」标签，刷新后还在；收尾后实时区不残留
 npm run e2e:stop             # 22 项：真浏览器 + 一次真实轮次，1.2s 后点「停止」：服务端真的取消（不落半成品版本、只落一条「已停止」气泡）、输入框解锁、刷新后气泡还在
-npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描；再跑 6 种缺陷注入，每种必须恰好抓到一次
+npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描（styles.css 和 web/css/ 下的规则文件都扫）；再跑 7 种缺陷注入，每种必须恰好抓到一次
 npm run e2e:theme            # 13 项：真浏览器四组合（两皮肤 × 明暗）计算样式、刷新保持、脏值回默认、顶栏不溢出
 npm run probe:publish        # 24 项：公开页署名条契约（在 /view 上、不在预览上、404 带品牌、?n= 钉旧版）——纯 REST 不调模型
 npm run e2e:credit           # 15 项：真 Chrome + 敌意全局 CSS，证明署名条宿主没被藏、字色没被置透明、手机视口不溢出
@@ -91,7 +91,7 @@ node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 �
 | 工作台三视图 | 右栏 **预览 / 代码 / 素材** 切换（对标 Atoms Preview / Code / Assets，视图选择记在 sessionStorage）：预览带「桌面 / 手机」宽度切换（390px）；**代码是在线编辑器**（文件 tab、可编辑、未保存圆点、「存为新版本」）；素材列出 agent 写的 `assets/*.svg`，点开看原图 | e2e 视图切换 6 项 + 「桌面 / 手机」3 项 + 刷新后视图记忆 1 项（含 iframe 不塌陷的真实尺寸守卫）；编辑另见下行 |
 | **在线改代码存为新版本** | 对标 Atoms / v0 / Lovable 的在线编辑：在代码视图直接改，「存为新版本」把整份文件集过一遍 `validateApp`，通过才落成一个新版本（`model: manual`），agent 下一轮以它为基线；有校验错误 422 拒绝并存不进去；agent 运行中 / 看历史版本 / 还没有 v1 时锁定编辑；**手动存版不跳到预览**（连续改几个文件的人正停在代码页），agent 存版才跳。早先的判断"在线编辑必然造成代码与对话不一致"是错的：存成一个版本、让 agent 以它为基线，就一致了 | `e2e:save` 30 项（真浏览器：编辑 → 保存 → 版本 +1 → agent 下一轮 `read` 到手改内容）· `probe:save` 25 项（API：400 / 422 / 409 / 落库形状） |
 | **build / edit 双模式** | 首轮走完整五步（brief → 架构 → 实现 → 校验 → 结束），之后每轮走三步（读+改最小变更 → 必过校验 → 结束），不再对"把按钮改成蓝色"弹两张计划卡 | 实测 edit 轮 10.0s、0 计划事件；build 轮 53.0s（`probe:save` 末两项） |
-| **两套皮肤 × 明暗外观** | 方案一（暖纸 + 赭橙）/ 方案二（冷灰 + 朱红），各有浅色和深色；首页 hero 和工作台顶栏都能切，刷新后记得；生成出来的应用**永远浅色**，不随平台变暗 | `check:contrast` 224 组对比度 + 字面颜色扫描；`check-contrast.mutations.mjs` 往 CSS 注入 6 种缺陷要求每种恰好抓到一次（6/6）；`e2e:theme` 13 项（真浏览器四组合计算样式、刷新保持、脏值回默认、顶栏不溢出） |
+| **两套皮肤 × 明暗外观** | 方案一（暖纸 + 赭橙）/ 方案二（冷灰 + 朱红），各有浅色和深色；首页 hero 和工作台顶栏都能切，刷新后记得；生成出来的应用**永远浅色**，不随平台变暗 | `check:contrast` 224 组对比度 + 字面颜色扫描（`web/styles.css` + `web/css/*.css` 全扫）；`check-contrast.mutations.mjs` 往 CSS 注入 7 种缺陷要求每种恰好抓到一次（7/7，其中一种打在拆出去的 `race.css` 上）；`e2e:theme` 13 项（真浏览器四组合计算样式、刷新保持、脏值回默认、顶栏不溢出） |
 | SVG 素材链路 | agent 用 `write` 画 `assets/x.svg` → 进版本快照 → 下一轮 seed 回工作区（agent 能看到并改）→ 预览与发布页内联为 data URI，产物仍是单文档零外链 | 真实两轮：第一轮写 `sun.svg`，第二轮 agent `read` 到它后改画 `moon.svg`，两轮 28s；`scripts/shoot-docs.mjs` 的 2c 段断言数据层有 svg 且素材视图出卡片 |
 | 可视化选取 | 点「✦ 选取」后在预览里点选元素，元素路径（`body > #pick-me`）/ 标签 / 文本以 chip 附在输入框上，随下一句 prompt 一起发给 agent，不用手动描述"改哪个"；Esc 取消 | e2e「clicked 选取 toggle」起 10 项（含鼠标点穿 opaque iframe、选取态点击不泄漏到应用 handler） |
 | **选取元素 → 源码行** | 选中的元素 chip 直接标出它在源码里的位置（`index.html:13 ↘`），点一下切到代码视图、滚到那一行并闪一下；定位是确定性的（解析元素路径打分），**不调模型**；定位不到就明说原因（脚本生成的元素 / 源码里有多个无法区分 / 没有标记），不猜一个行号 | `test:locate` 17/17（纯函数）· `e2e:locate` 24/24（真浏览器：点穿 iframe → chip 带行号 → 跳转闪行 → 刷新保持） |
@@ -177,7 +177,7 @@ web/           React SPA：App / hooks / api / types / locate(元素→源码行
 scripts/
   check-syntax.mjs       提交前闸门：node --check + 非 ASCII 字符扫描 + tsc --noEmit
   check-tools.mjs        工具白名单闸门：用自己的 createAgentSession 实例断言 pi 暴露的 registry/active == AGENT_TOOLS、无 shell 工具；--live 再断言运行中服务 /api/health 的 toolsOk
-  check-contrast.mjs     皮肤闸门：对比度 + 字面颜色扫描；check-contrast.mutations.mjs 注入 6 种缺陷验证闸门真能抓到
+  check-contrast.mjs     皮肤闸门：对比度 + 字面颜色扫描（含 web/css/）；check-contrast.mutations.mjs 注入 7 种缺陷验证闸门真能抓到
   key-leak-scan.mjs      推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
   lib/cdp.mjs            浏览器 e2e 共用的 CDP 传输层（含沙箱 iframe 的子 target 附加与上下文生命周期）；新写浏览器 e2e 一律用它
   e2e-browser.mjs        无头 Chrome CDP 验收（87 项），结束时清理测试项目（若该项目的 run 还没结束，服务端返回 409，会残留一个「e2e 桥探针」，可手动删）

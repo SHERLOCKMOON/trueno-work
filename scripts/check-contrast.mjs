@@ -1,7 +1,7 @@
 // scripts/check-contrast.mjs — 主题令牌的对比度闸门（WCAG 2.1 相对亮度公式）。
 // 为什么要有这个：皮肤 ×4 套、令牌 30 个，"看起来能看清"不可判定；把阈值写死成断言才算验收。
 // 用法：node scripts/check-contrast.mjs   （任何一格不达标 → exit 1）
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 const hex = (h) => { h = h.replace('#', ''); if (h.length === 3) h = h.split('').map((c) => c + c).join(''); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255); };
 const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const lum = (h) => { const [r, g, b] = hex(h).map(lin); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
@@ -69,9 +69,12 @@ console.log(`\n${pass} passed, ${fail} failed`);
 // 做法：逐行扫描、按花括号深度分块。令牌块的判定是结构性的——块体里只有 --自定义属性声明，不看选择器长什么样
 //（选择器可能是 :root、[data-skin="one"][data-theme="dark"] 等多种写法，按选择器字符串匹配会漏）。
 // 注释（含行内）先剥掉再匹配——注释里提到 "#fff" 是在解释为什么不用它，不算违规。
+// 扫哪些文件：令牌块只在 styles.css，但规则可以拆到 web/css/ 下（竞速面板、代码编辑器各一个文件）。
+// 只扫 styles.css 的话，在 race.css 里写 color:#888，四套皮肤照样全绿——闸门对拆出去的文件是盲的。按目录收集，新增文件自动纳入，不维护名单。
+const scan = (fileName, cssText) => {
 const LITERAL = /#[0-9a-f]{3,8}\b|rgba?\(/i;
 const ALLOW = [/\.lang-html \{/, /\.lang-css \{/, /\.lang-js \{/, /\.asset-lightbox-meta \{/];
-const lines = css.split('\n');
+const lines = cssText.split('\n');
 let inComment = false, keepWhite = false;
 // 先把每个顶层块（深度 0→1→0）的起止行算出来，并判定它是不是令牌块。
 // 令牌块 = 去掉选择器和最外层花括号后，块体只剩 --自定义属性声明。
@@ -100,7 +103,12 @@ lines.forEach((raw, i) => {
   // 白底保留项覆盖到下一个空行为止：一个"白底画布"通常是一条规则 + 它的子元素（.asset-thumb / .asset-thumb img），理由只写一次。
   if (line.trim() === '') keepWhite = false; else if (!line.trim().startsWith('/*')) keepWhite = isWhite;
   if (!tokenLines.has(i) && LITERAL.test(line) && !isWhite && !ALLOW.some((re) => re.test(line))) {
-    fail++; console.log(`  FAIL 字面颜色（应改用令牌）: L${i + 1} ${raw.trim().slice(0, 120)}`);
+    fail++; console.log(`  FAIL 字面颜色（应改用令牌）: ${fileName}:L${i + 1} ${raw.trim().slice(0, 120)}`);
   }
 });
+};
+// 拆出去的样式文件走同一套判定：令牌块的结构性判定对它们同样生效，普通规则里出现字面量就报。
+scan('web/styles.css', css);
+const cssDir = new URL('../web/css/', import.meta.url);
+for (const name of readdirSync(cssDir).filter((f) => f.endsWith('.css')).sort()) scan(`web/css/${name}`, readFileSync(new URL(name, cssDir), 'utf8'));
 process.exit(fail ? 1 : 0);
