@@ -57,8 +57,9 @@ try {
   check(mid.every((l) => l?.pick?.disabled === true), '进行中：「采用」不可点（等两条都完成）', JSON.stringify(mid.map((l) => l?.pick)));
   check(/竞速中/.test(await evaluate(`document.querySelector('textarea')?.placeholder ?? ''`)), '输入框进入「竞速中」占位');
   check(await evaluate(`document.querySelector('.btn-send') === null && document.querySelector('.btn-stop') !== null`), '发送键换成「停止」');
-  // 两条 lane 的实时进度：完整面板在 RacePanel，左栏另有紧凑进度条；至少有一处正在显示工具/文本片段。
-  check(await waitFor(`document.querySelector('.race-snippet') !== null || document.querySelector('.race-progress') !== null`, 8000), '进行中有实时进度片段（工具调用 / 文本）');
+  // 两条 lane 的实时进度：每列底部一行"最近动态"（工具 / 文本尾巴 / 已执行步数，见 RacePanel 的 snippet）。
+  // 只认真实存在的 class（`.race-progress` 以前写在这条断言里，但面板里根本没有它——那一半是恒假条件）。
+  check(await waitFor(`document.querySelector('.race-snippet') !== null`, 8000), '进行中有实时进度片段（工具调用 / 文本 / 已执行步数）');
 
   // ---- 3. 完成 ----
   check(await waitFor(`[...document.querySelectorAll('.race-lane')].every(l => !l.classList.contains('is-running'))`, 90000), '两列都结束（≤90s）');

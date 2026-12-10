@@ -43,8 +43,10 @@ export function RacePanel({ projectId, lanes, result, running, currentVersion, o
           const isCurrent = versionN !== null && versionN === currentVersion;
           const summary = r?.summary || '';
           const duration = r?.durationMs ?? 0;
-          // 进行中的"最近动态"：优先显示正在调用的工具，其次是回复文本的尾巴。
-          const snippet = !done && live ? (live.tool ? `调用 ${live.tool}` : live.text.trim().slice(-80)) : '';
+          // 进行中的"最近动态"，三级兜底：正在调用的工具 → 回复文本的尾巴 → 已执行步数。
+          // 第三级不能省：toolCount 只增不减，而 tool 只在调用期间有值（read/edit 往往几百毫秒就完），
+          // 模型思考时前两级都是空——面板就只剩一句"正在生成…"，用户看不出它是在动还是卡住了。
+          const snippet = !done && live ? (live.tool ? `调用 ${live.tool}` : live.text.trim() ? live.text.trim().slice(-80) : live.toolCount > 0 ? `已执行 ${live.toolCount} 步` : '') : '';
           return (
             <div className={`race-lane ${done ? '' : 'is-running'} ${status === 'error' ? 'is-error' : ''}`} key={lane}>
               <header className="race-head">
