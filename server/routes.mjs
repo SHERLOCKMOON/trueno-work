@@ -4,7 +4,7 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import * as db from './db.mjs';
 import { runTurn, readWorkspace, seedWorkspace, sanitizeId, isAppFile, AGENT_TOOLS, exposedAgentTools } from './kernel.mjs';
-import { classifyIntent, guardReply, noVersionReply, NO_FILES_REASON, answerQuestion, turnMode } from './intent.mjs';
+import { classifyIntent, guardReply, noVersionReply, NO_FILES_REASON, ABORTED_REPLY, answerQuestion, turnMode } from './intent.mjs';
 import { validateApp } from './validate.mjs';
 import { renderPublicPage, renderPublicApp } from './publish.mjs';
 import { TEMPLATES, SHOWCASE } from './seed.mjs';
@@ -36,6 +36,28 @@ function clientGone(res) {
   const ac = new AbortController();
   res.on('close', () => ac.abort());
   return ac.signal;
+}
+
+/**
+ * 把"客户端走了"接到"打断 agent"上。返回一个句柄：runTurn 建好会话后调 attach(session)，
+ * 并在开跑前问一次 aborted。一个句柄可以被多条竞速 lane 共用——sessions 是集合，不是单个槽位
+ * （单个槽位时后建的 lane 会覆盖先建的，先建的那条永远打不断）。
+ * 为什么判断 writableEnded：res 的 close 事件在**正常收尾**时也会发（finally 里的 res.end() 同样触发 close），
+ * 那一轮并没有被打断，不能再去 abort 已经跑完的会话。
+ */
+function abortWhenClientGone(res) {
+  const gone = { aborted: false, sessions: new Set() };
+  res.on('close', () => {
+    if (res.writableEnded) return;
+    gone.aborted = true;
+    for (const s of gone.sessions) s.abort().catch((e) => console.error('[atoms] abort failed', e?.message || e));
+  });
+  return {
+    attach(session) { gone.sessions.add(session); },
+    // kernel 在 session.prompt() 之前问一次：已经断了就别开跑。
+    // 只靠 attach 里补一次 abort() 不够——会话建好之前断开时还没有 activeRun，abort() 是空操作。
+    get aborted() { return gone.aborted; },
+  };
 }
 
 router.get('/health', (_req, res) => {
@@ -227,7 +249,9 @@ router.post('/projects/:id/run', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
-  const send = (obj) => { res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+  // 客户端断开（点了停止 / 关了页面）之后不再往这个连接上写：Node 对已销毁的流写入会静默丢弃（实测不抛不崩），
+  // 这里挡掉是为了让"停止之后服务端不再发事件"在代码里成立，而不是靠运行时丢弃——也省掉无意义的 JSON 序列化。
+  const send = (obj) => { if (res.writableEnded || res.destroyed) return; res.write(`data: ${JSON.stringify(obj)}\n\n`); };
   send({ type: 'start', projectId: p.id });
 
   // 持久化每个事件（活动卡回放用），但 text_delta / thinking_delta 太碎，只发不落库。
@@ -283,6 +307,7 @@ router.post('/projects/:id/run', async (req, res) => {
     // 流程模式由这里决定（kernel 只认 mode，不猜）：没有版本 = 首建，走完整五步；已有应用 = 后续轮次，跳过计划卡。
     // 设计模式（点选元素后说话）也按 edit：应用必然已存在（预览里才有东西可点），且用户说的是"改我看到的东西"。
     const mode = p.current_version === 0 && turnMode(prompt) !== 'design' ? 'build' : 'edit';
+    const stop = abortWhenClientGone(res);
     const result = await runTurn({
       projectId: p.id,
       cwd,
@@ -290,8 +315,15 @@ router.post('/projects/:id/run', async (req, res) => {
       emit,
       history,
       mode,
+      onSession: stop.attach,
+      isCancelled: () => stop.aborted,
     });
-    if (result.files && Object.keys(result.files).length) {
+    if (result.aborted) {
+      // 用户点了停止（或页面关了）：服务端真的打断了 agent，这一轮的产出**不落版本**。
+      // 写到一半的文件留在本轮的临时工作区里，下一轮会从当前版本重新铺一遍，不会被带进去。
+      // 仍落一条消息：否则用户刷新后又回到"发了一句话、什么都没发生"（c788211 修掉的那类静默失败）。
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text: ABORTED_REPLY, guarded: true, stopped: true } });
+    } else if (result.files && Object.keys(result.files).length) {
       const v = await db.addVersion({
         projectId: p.id,
         summary: result.summary || prompt.slice(0, 60),
@@ -309,8 +341,11 @@ router.post('/projects/:id/run', async (req, res) => {
       await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, guarded: true } });
       send({ type: 'no_version', error: result.error || NO_FILES_REASON, text });
     }
-    if (result.error) send({ type: 'error', message: result.error });
-    send({ type: 'done', durationMs: result.durationMs });
+    // 打断的那一轮不再往已断开的连接上发收尾事件（客户端已经不听了）。
+    if (!result.aborted) {
+      if (result.error) send({ type: 'error', message: result.error });
+      send({ type: 'done', durationMs: result.durationMs });
+    }
   } catch (e) {
     send({ type: 'error', message: e?.message || String(e) });
     send({ type: 'done' });
@@ -345,7 +380,8 @@ router.post('/projects/:id/race', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
-  const send = (obj) => { res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+  // 同 /run：客户端走了就不再往这个连接上写（两条 lane 共用这一个 send，停止时一起静默）。
+  const send = (obj) => { if (res.writableEnded || res.destroyed) return; res.write(`data: ${JSON.stringify(obj)}\n\n`); };
   send({ type: 'start', projectId: p.id });
 
   // 两条 lane 共用同一个流：每个事件都包成 { type:'race_lane', lane, ev } 再发，前端按 lane 分流。
@@ -398,16 +434,25 @@ router.post('/projects/:id/race', async (req, res) => {
     // 两条 lane 并行（各 50s 级的 build 轮，串行 = 等两倍）。错误按 lane 隔离：一条挂了另一条照常落版本，
     // 所以每条 lane 自己 catch，Promise.all 永不 reject；全局 catch 只兜门卫/落库自身的异常。
     const started = Date.now();
+    // 一个句柄两条 lane 共用：客户端走了就两条都停（不存在"A 停了、B 继续烧完"的合理状态）。
+    const stop = abortWhenClientGone(res);
     const settled = await Promise.all(lanes.map(async ({ lane, cwd }) => {
       const emitLane = emitFor(lane);
       try {
-        return { lane, ...(await runTurn({ projectId: p.id, cwd, prompt, emit: emitLane, history, mode })) };
+        return { lane, ...(await runTurn({ projectId: p.id, cwd, prompt, emit: emitLane, history, mode, onSession: stop.attach, isCancelled: () => stop.aborted })) };
       } catch (e) {
         const message = e?.message || String(e);
         emitLane({ type: 'error', message });
         return { lane, error: message, files: {}, validation: { ok: false, errors: [message], warnings: [] }, summary: '', durationMs: 0 };
       }
     }));
+
+    // 用户点了停止：两条 lane 都被打断，谁的结果都不落。也不写 kind:'race' 消息——那会回放成一张两列皆红的"对比"卡，
+    // 而真实情况是"这场竞速没比"，用一条"已停止"说清楚（和 /run 被打断时同一句话）。
+    if (settled.some((r) => r.aborted)) {
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text: ABORTED_REPLY, guarded: true, stopped: true } });
+      return;
+    }
 
     // 落版本：有文件才落；current_version 全程不动（addLaneVersion），pick 才推进。
     const results = [];

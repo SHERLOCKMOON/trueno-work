@@ -208,7 +208,13 @@ export function makeChatModel() {
  * @param {Array<{role:string, content:string}>} opts.history  prior conversation (for a fresh session each turn)
  * @param {'build'|'edit'} [opts.mode]  build = 首次生成（五步流程）；edit = 已有应用的后续轮次（跳过计划卡）。
  *   不传默认 build，老调用方行为不变。由调用方决定而不是在这里猜：只有调用方知道 current_version 和这轮是不是设计模式。
- * @returns {Promise<{files: object, validation: object, summary: string, durationMs: number, model: string, error?: string}>}
+ * @param {(session: {abort: () => Promise<void>}) => void} [opts.onSession]  会话建好时回调一次，给调用方一个取消入口
+ *   （之后调 session.abort()）。为什么不是直接收 signal：kernel 的职责是"跑一轮"，"什么情况下该取消"是路由层的产品策略
+ *   （和意图门卫放在 routes 是同一个理由）；kernel 只负责把入口交出去、把"被打断"如实报告回来。
+ * @param {() => boolean} [opts.isCancelled]  开跑前问一次："建会话的这几百毫秒里，调用方是不是已经想取消了"。
+ *   为真则不开跑、直接按打断返回。必须单独问而不能只靠 onSession 里补一次 abort()：那时还没有 activeRun，abort() 是空操作。
+ * @returns {Promise<{files: object, validation: object, summary: string, durationMs: number, model: string, error?: string, aborted: boolean}>}
+ *   aborted = 这一轮被 session.abort() 打断，或开跑前已被取消。此时 files 是本轮开始前铺的工作区（或写到一半的），调用方**不应**把它落成版本。
  */
 export async function runTurn(opts) {
   const { projectId, cwd, prompt, emit, history = [] } = opts;
@@ -341,10 +347,17 @@ export async function runTurn(opts) {
   });
   // 记录 pi 实际交给模型的工具集，供 /api/health 与 scripts/check-tools.mjs 断言——测的是生产路径，不是复刻配置。
   lastExposedTools = [...session.getActiveToolNames()].sort();
+  opts.onSession?.(session);
 
   let toolViolation = null;
+  // 被 abort 时 pi 不抛异常：底层 agent 把中断记成一条 stopReason:'aborted' 的 assistant 消息、发 agent_end，
+  // session.prompt() 照常 resolve。所以"这一轮是不是被打断了"只能从消息上看，不能靠 try/catch。
+  let aborted = false;
   const unsubscribe = session.subscribe((ev) => {
     switch (ev.type) {
+      case 'message_end':
+        if (ev.message?.stopReason === 'aborted') aborted = true;
+        break;
       case 'tool_execution_start':
         // 防御纵深：allowlist 若因 pi 升级/参数改名失效，这里在事件层发现越界工具，本轮标记失败并上报前端。
         // 不在这里 throw：listener 由 pi 的事件循环同步调用，抛出会炸 pi 内部状态而非"让本轮失败"；
@@ -371,7 +384,11 @@ export async function runTurn(opts) {
 
   let error;
   try {
-    await session.prompt(prompt);
+    // 开跑前先问一次调用方：建会话这几百毫秒里客户端可能已经走了。那时 abort() 是空操作（还没有 activeRun），
+    // 不拦的话 agent 会对着一个没人听的连接完整跑完一轮。files 是从"本轮开始前铺好的工作区"读出来的，
+    // 调用方拿到 aborted 不会落版本，所以这里读不读都不影响正确性——读一下只是让返回值形状一致。
+    if (opts.isCancelled?.()) aborted = true;
+    else await session.prompt(prompt);
   } catch (e) {
     error = e?.message || String(e);
     emit({ type: 'error', message: error });
@@ -396,7 +413,7 @@ export async function runTurn(opts) {
   const durationMs = Date.now() - started;
   // 白名单外工具真的跑了 → 本轮标记失败（不静默放行），但文件照常返回供排查。
   if (toolViolation && !error) error = toolViolation;
-  return { files, validation: lastValidation, summary, durationMs, model: `${cfg.provider}/${cfg.modelId}`, error, planStages, toolViolation };
+  return { files, validation: lastValidation, summary, durationMs, model: `${cfg.provider}/${cfg.modelId}`, error, planStages, toolViolation, aborted };
 }
 
 // ---------- helpers ----------

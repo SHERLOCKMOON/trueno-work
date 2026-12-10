@@ -44,6 +44,24 @@ export type LiveTurn = {
 const emptyLane = (): LaneLive => ({ text: '', tool: null, toolCount: 0, done: false, error: null });
 const emptyRace = () => ({ lanes: { A: emptyLane(), B: emptyLane() }, result: null });
 
+/**
+ * 点了停止之后等服务端收尾：服务端要先 session.abort()、丢弃本轮产出、落一条"已停止"，才把项目置回 idle。
+ * 这里不直接反复调 load()，而是先用一次轻量的 getProject 看状态：等待期间服务端还是 running，
+ * 轮到 idle 了再 load() 一次拉取最终消息（即落库的"已停止"气泡）。超时后仍然 load()：宁可多等一拍，不能把界面卡在"运行中"。
+ */
+async function waitUntilIdle(id: string, load: () => Promise<void>, deadline: number) {
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 600));
+    try {
+      const { project } = await api.getProject(id);
+      if (project.status !== 'running' && project.status !== 'racing') break;
+    } catch {
+      break; // 拉不到状态（网络抖动/服务重启）：交给下面的 load() 去报错，不在这里死等。
+    }
+  }
+  await load();
+}
+
 export function useProject(id: string | null) {
   const [project, setProject] = useState<Project | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -53,6 +71,10 @@ export function useProject(id: string | null) {
   const [live, setLive] = useState<LiveTurn | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // 这一轮的流是不是用户点"停止"掐断的。必须是 ref：stop 是空依赖的 useCallback，读不到 state。
+  const stoppedRef = useRef(false);
+  // 已点停止、服务端还在收尾：按钮显示"正在停止…"并禁用（此时再点没有可 abort 的流，是个空操作）。
+  const [stopping, setStopping] = useState(false);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -64,11 +86,13 @@ export function useProject(id: string | null) {
       setFiles(f.files);
       setValidation(f.validation);
       setViewingVersion(null);
-      // 进程重启后 status 可能停在 running（SSE 断了）；前端以消息流为准，这里不恢复 live
-      if (p.status === 'running') setProject({ ...p, status: 'idle' });
-      // 流自然结束的轮次（done=true）：服务端已把本轮事件/版本落库，上面拉回来的 messages 就是它的回放，实时区可以撤了。
-      // 不撤的后果是本轮的活动卡和气泡在列表里画两遍（实时一份 + 回放一份），直到切换项目——e2e-no-version 抓到。
-      // 只撤 done 的：用户点"停止"时流被掐断、done 没到，服务端却还在跑并会在之后落库；此时保留实时区，用户至少看得到已收到的部分。
+      // 本页面没有在跑的流、服务端却是 running/racing（刷新页面时轮次还在服务端继续）：前端以自己有没有流为准，
+      // 这里不恢复 live。已知代价：这种"善意的 idle"会让紧接着的一次发送撞 409（见 ARCHITECTURE §12）。
+      // 两种都兜：竞速是 racing，只认 running 时刷新竞速页会永远卡在"停止"按钮上（没有流可停）。
+      if (abortRef.current === null && (p.status === 'running' || p.status === 'racing')) setProject({ ...p, status: 'idle' });
+      // 流已结束的轮次（done=true）：服务端已把本轮事件/版本落库（或落了"已停止"），上面拉回来的 messages 就是它的回放，
+      // 实时区可以撤了。不撤的后果是本轮的活动卡和气泡在列表里画两遍（实时一份 + 回放一份）——e2e-no-version 抓到。
+      // done 由 send 的 finally 统一打（正常结束和用户停止都算"流已结束"）：没打 done 的只有"本页面没有流"的情况，那种本来也没有 live。
       setLive((L) => (L?.done ? null : L));
     } catch (e) {
       setLoadError((e as Error).message);
@@ -155,6 +179,7 @@ export function useProject(id: string | null) {
     if (!id || !prompt.trim() || abortRef.current) return;
     const ac = new AbortController();
     abortRef.current = ac;
+    stoppedRef.current = false;
     setProject((p) => (p ? { ...p, status: 'running' } : p));
     const base = { startedAt: Date.now(), activities: [], thinking: '', text: '', done: false };
     // 竞速轮次：live 一开始就带 race（两列"运行中"立刻出现），而不是等第一个 race_lane 事件才冒出来。
@@ -166,6 +191,18 @@ export function useProject(id: string | null) {
       if ((e as Error).name !== 'AbortError') handleEvent({ type: 'error', message: (e as Error).message });
     } finally {
       abortRef.current = null;
+      // 用户点了停止：服务端会真的打断 agent（session.abort）、丢弃本轮产出、落一条"已停止"，然后才把项目置回 idle。
+      // 收尾是异步的——此刻服务端多半还是 running，这里不能照旧把前端状态直接改成 idle，否则输入框提前解锁、
+      // 再发一句会撞 409。改为等服务端确认：每 600ms 重新拉一次，直到 status 不再是 running/racing（上限 20s）。
+      // 实时区同样标成 done：撤实时区的规则只有一条（load 里：流已结束且服务端落库的消息拉回来了就撤），
+      // 停止轮次复用它——否则半截实时卡会和落库的"已停止"气泡并排画两份，且卡里没收到 tool_end 的工具会永远转圈。
+      // 停之前做到哪一步，由回放的事件卡（只画有 tool_end 的）+ "已停止"气泡说清楚，与"半成品已丢弃"的事实一致。
+      if (stoppedRef.current) {
+        setLive((L) => (L ? { ...L, done: true } : L));
+        await waitUntilIdle(id!, load, Date.now() + 20000);
+        setStopping(false);
+        return;
+      }
       setProject((p) => (p ? { ...p, status: 'idle' } : p));
       // 流已关闭：标记 done。live 不在这里撤——撤的动作归 load()（见上），要等服务端落库的消息拉回来才能换。
       setLive((L) => (L ? { ...L, done: true } : L));
@@ -173,7 +210,13 @@ export function useProject(id: string | null) {
     }
   }, [id, handleEvent, load]);
 
-  const stop = useCallback(() => abortRef.current?.abort(), []);
+  const stop = useCallback(() => {
+    // 记下"这一轮是用户掐的"再 abort：finally 里据此决定走"等服务端收尾"而不是"当作正常结束"。
+    if (!abortRef.current) return;
+    stoppedRef.current = true;
+    setStopping(true);
+    abortRef.current.abort();
+  }, []);
 
   const viewVersion = useCallback(async (n: number | null) => {
     if (!id) return;
@@ -184,5 +227,5 @@ export function useProject(id: string | null) {
     setViewingVersion(n);
   }, [id, load]);
 
-  return { project, messages, files, validation, viewingVersion, live, loadError, send, stop, reload: load, viewVersion };
+  return { project, messages, files, validation, viewingVersion, live, loadError, send, stop, stopping, reload: load, viewVersion };
 }

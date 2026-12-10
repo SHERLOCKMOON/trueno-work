@@ -58,7 +58,7 @@ export function App() {
 }
 
 function Workbench({ id }: { id: string }) {
-  const { project, messages, files, validation, viewingVersion, live, loadError, send, stop, reload, viewVersion } = useProject(id);
+  const { project, messages, files, validation, viewingVersion, live, loadError, send, stop, stopping, reload, viewVersion } = useProject(id);
   const [versions, setVersions] = useState<Version[]>([]);
   const [publishing, setPublishing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -166,6 +166,7 @@ function Workbench({ id }: { id: string }) {
           messages={messages}
           live={live}
           running={running}
+          stopping={stopping}
           onSend={send}
           onStop={stop}
           onRename={async (name) => { try { await api.renameProject(id, name); await reload(); } catch (e) { showToast((e as Error).message); } }}

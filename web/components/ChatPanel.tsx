@@ -17,7 +17,8 @@ const INTENT_LABEL: Record<Intent, string> = {
 };
 
 /** 虚线气泡上方那枚小标签的文案。没有 intent 的 guarded 消息 = 空产出（服务端 noVersionReply），不是门卫拦的。 */
-function guardTag(intent: Intent | undefined) {
+function guardTag(intent: Intent | undefined, stopped?: boolean) {
+  if (stopped) return '已停止';
   return intent ? `没动手 · ${INTENT_LABEL[intent]}` : '没产出新版本';
 }
 
@@ -26,6 +27,8 @@ type Props = {
   messages: Message[];
   live: LiveTurn | null;
   running: boolean;
+  /** 已点停止、服务端还在打断 agent 并收尾：此时没有可再 abort 的流，按钮要禁用并说明"在停"。 */
+  stopping: boolean;
   /** opts.race = 竞速发送：同一句 prompt 并行跑 A/B 两条 lane。 */
   onSend: (text: string, opts?: { race?: boolean }) => void;
   onStop: () => void;
@@ -64,7 +67,7 @@ export function pickContext(el: PickedElement): string {
   return `[选中元素 ${bits.join(' · ')}]`;
 }
 
-export function ChatPanel({ projectName, messages, live, running, onSend, onStop, onRename, picked, onClearPick, pickedLocation, onJumpToSource, onCompare }: Props) {
+export function ChatPanel({ projectName, messages, live, running, stopping, onSend, onStop, onRename, picked, onClearPick, pickedLocation, onJumpToSource, onCompare }: Props) {
   const [text, setText] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(projectName);
@@ -149,7 +152,7 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
     } else if (m.kind === 'text' && m.content.text) {
       // guarded = 服务端明确"没动手"的消息，两类：门卫拦下（agent 没跑，带 intent）、空产出（agent 跑了但没写出文件，不带 intent）。
       // 都用小标签说明是哪一类：否则用户以为 AI 只是懒得改。
-      const tag = m.content.guarded ? <span className="guard-tag">{guardTag(m.content.intent)}</span> : null;
+      const tag = m.content.guarded ? <span className="guard-tag">{guardTag(m.content.intent, m.content.stopped)}</span> : null;
       rows.push(<div key={`a${i}`} className={`bubble assistant${m.content.guarded ? ' guarded' : ''}`} data-intent={m.content.intent}>{tag}<div className="bubble-text"><Markdown text={m.content.text} /></div><span className="time">{fmtTime(m.created_at)}</span></div>);
     } else if (m.kind === 'race') {
       rows.push(<div key={`r${i}`} className="bubble assistant race-card"><RaceCard lanes={m.content.lanes} onCompare={onCompare} /></div>);
@@ -220,7 +223,11 @@ export function ChatPanel({ projectName, messages, live, running, onSend, onStop
           disabled={running}
         />
         {running ? (
-          <button type="button" className="btn-stop" onClick={onStop}>停止</button>
+          // 点了停止之后按钮不是消失而是变成禁用的"正在停止…"：服务端打断 agent、丢弃产出、落"已停止"是异步的，
+          // 这几百毫秒里直接消失会让输入框看着能用了、实际再发一句会撞 409。
+          <button type="button" className="btn-stop" onClick={onStop} disabled={stopping}>
+            {stopping ? '正在停止…' : '停止'}
+          </button>
         ) : (
           <>
             {/* 竞速开关放在发送键旁边而不是 textarea 里：textarea 在手机上本来就得省着用，一个 chip 会挤掉一行输入。 */}

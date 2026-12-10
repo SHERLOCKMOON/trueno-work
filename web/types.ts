@@ -7,7 +7,9 @@ export type Project = {
   slug: string;
   name: string;
   prompt: string;
-  status: 'idle' | 'running' | 'error';
+  // 与 server/db.mjs 实际写入的值一致（setProjectStatus / addVersion / 竞速路由）。之前写成 'idle'|'running'|'error'：
+  // 'error' 服务端从不写，'racing' 却漏了——竞速中被重启兜底漏掉，类型检查也抓不到。
+  status: 'idle' | 'running' | 'racing';
   current_version: number;
   created_at: number;
 };
@@ -42,7 +44,7 @@ export type Message =
   | { role: 'user'; kind: 'text'; content: { text: string }; created_at: number }
   | { role: 'assistant'; kind: 'version'; content: { version: number; summary: string; validation: Validation }; created_at: number }
   // intent/guarded 是 server/intent.mjs 门卫留下的：guarded=true 表示这轮没跑 agent（被拦/含糊），intent 是分类结果
-  | { role: 'assistant'; kind: 'text'; content: { text: string; intent?: Intent; guarded?: boolean }; created_at: number }
+  | { role: 'assistant'; kind: 'text'; content: { text: string; intent?: Intent; guarded?: boolean; stopped?: boolean }; created_at: number }
   // 竞速结果：两条 lane 各出一个候选版本，version=null 表示这条 lane 没产出文件。回放时 ChatPanel 画"对比 A|B"卡。
   | { role: 'assistant'; kind: 'race'; content: { lanes: RaceLaneResult[]; prompt: string }; created_at: number }
   // 用户采用了某条 lane：content.version 是被采用的版本号。回放时一行"已采用 A（版本 n）"。
