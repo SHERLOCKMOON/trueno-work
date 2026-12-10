@@ -115,7 +115,7 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 | `messages` | `role` (`user`/`assistant`/`event`) · `kind` (`text`/`plan`/`activity`/`version`/`race`/`race_pick`/`race_lane`/`error`…) · `content` (JSON) | `kind` 对 SSE 事件类型，落盘规则见 §8 |
 | `kv` | `(project_id, k)` 主键 · `v` · `updated_at` | 生成应用通过 `localStorage` 垫片写入的业务数据 |
 
-派生关系：`projects.current_version` 与 `status` 是**缓存**，真值在 `versions` 和 `run` 路由的 `running` 集合里。进程崩溃会留下 `status='running'` 的僵尸，所以启动时 `resetStaleRunning()` 一律复位为 `idle`。服务端从不写 `error`——出错的轮次照样回到 `idle`，错误只在消息里。前端的 `Project.status` 联合类型必须和这里一致，否则 `load()` 里和 `'racing'` 的比较会被 `tsc` 拦下（报 TS2367：类型上不存在这个值）——而 `vite build` 是只转译不查类型的，**这类错误只有 `npm run check` 抓得到**。
+派生关系：`projects.current_version` 与 `status` 是**缓存**，真值在 `versions` 和 `run` 路由的 `running` 集合里。进程崩溃会留下 `status='running'` 的僵尸，所以启动时 `resetStaleRunning()` 一律复位为 `idle`（`probe-restart.mjs` 守着这条规则，§11.16）。**DB 里只会出现 `idle` / `running` 两个值**：竞速路由写进 DB 的也是 `running`（`'racing'` 是进程内另一把锁的名字，不是 DB 值；前端 `Project.status` 联合里的 `'racing'` 是类型上的允许值，没有产品代码会往库里写它——归零语句仍把它列进来，见 §11.16）。服务端从不写 `error`——出错的轮次照样回到 `idle`，错误只在消息里。前端的 `Project.status` 联合类型必须和这里一致，否则 `load()` 里和 `'racing'` 的比较会被 `tsc` 拦下（报 TS2367：类型上不存在这个值）——而 `vite build` 是只转译不查类型的，**这类错误只有 `npm run check` 抓得到**。
 
 **为什么 `lane` 放在 `versions` 表而不是单独的 race 表**：一条竞速 lane 的产物就是一个版本——完整的文件快照、摘要、校验结果、模型、耗时，字段和普通版本一模一样，只多一个"它是候选 A 还是 B"的标记。单独建一张 `races` 表就得把 `files` 再存一份或者用外键绕回来，预览、还原、版本列表全要多一个分支判断"这是不是竞速版本"。放在 `versions.lane` 上，这些路径**一行都不用改**：`listVersions` 多带一列，前端只在有值时画个徽标；`pick` 本质上就是一次带副作用的"还原到第 n 版"（同样把文件 seed 回主工作区）。未选中的那条 lane 也是一个真实版本，像任何历史版本一样可以还原——它不是"失败品"，只是没被选。列通过 `addColumnIfMissing('versions', 'lane', 'TEXT')` 加上，老库无感升级；可空是因为普通版本、手动保存、showcase 都没有 lane，用 `NULL` 而不是空串，前端 `row.lane ?? null` 一处归一。
 
@@ -281,9 +281,9 @@ App
 
 前端源码（`web/`）：`App.tsx` `main.tsx` `hooks.ts` `api.ts` `locate.ts` `types.ts` `theme.ts` `brand.ts` `index.html` `styles.css` `vite.config.ts`；`components/` 下 `ActivityCard` `AssetsView` `ChatPanel` `CodeView` `Markdown` `PreviewPane` `ProjectList` `PublishDialog` `RacePanel` `ThemeSwitch` `VersionList`；`css/` 下 `code-editor.css` `race.css`。
 
-验证脚本（`scripts/`）分三类，`package.json` 里各对应一个 `npm run`：**REST 探针**（`probe-*.mjs`，不起浏览器，直接打 API）、**真浏览器 e2e**（`e2e-*.mjs`，起 headless Chrome 走 CDP）、**纯函数测试**（`test-locate.mjs`，只跑 `locate.ts`，毫秒级）和**检查器自测**（`test-strip-strings.mjs`，钉住 `check-syntax.mjs` 的字符串剥离状态机）。本轮新增 `probe-race.mjs`（竞速 REST）、`e2e-race.mjs`（竞速全流程 REST）、`e2e-race-ui.mjs`（竞速真浏览器）、`probe-export.mjs`（导出）、`e2e-locate.mjs` + `test-locate.mjs`（定位）、`e2e-stop.mjs`（停止 = 服务端取消，§11.12）、`e2e-no-version.mjs`（空产出反馈，§11.10，不调模型）。真浏览器脚本共用一份 CDP 传输层 `scripts/lib/cdp.mjs`（`launch` / `waitFor` / `inFrame` / `evaluate` …）；这一轮新写的四个脚本走它：`e2e-locate.mjs` / `e2e-race-ui.mjs` / `e2e-stop.mjs` / `e2e-no-version.mjs`（`git grep -l "lib/cdp.mjs" -- scripts` 可核对）；更早的 `e2e-browser.mjs` / `e2e-showcase.mjs` / `e2e-edit-turn.mjs` / `e2e-save-edit.mjs` / `e2e-theme.mjs` / `e2e-credit.mjs` / `e2e-race.mjs` 以及截图用的 `shoot-docs.mjs` 仍各自内联一份"起 Chrome + 连 WebSocket"的代码——没迁的原因不是技术，是每迁一个都要整套重跑一遍才算数，而它们本来就稳定（见 §12）。
+验证脚本（`scripts/`）分三类，`package.json` 里各对应一个 `npm run`：**REST 探针**（`probe-*.mjs`，不起浏览器，直接打 API）、**真浏览器 e2e**（`e2e-*.mjs`，起 headless Chrome 走 CDP）、**纯函数测试**（`test-locate.mjs`，只跑 `locate.ts`，毫秒级）和**检查器自测**（`test-strip-strings.mjs`，钉住 `check-syntax.mjs` 的字符串剥离状态机）。本轮新增 `probe-race.mjs`（竞速 REST）、`e2e-race.mjs`（竞速全流程 REST）、`e2e-race-ui.mjs`（竞速真浏览器）、`probe-export.mjs`（导出）、`e2e-locate.mjs` + `test-locate.mjs`（定位）、`e2e-stop.mjs`（停止 = 服务端取消，§11.12）、`e2e-no-version.mjs`（空产出反馈，§11.10，不调模型）、`probe-restart.mjs`（重启归零：起一个独立数据目录 + 独立端口的子进程实例，不调模型，不碰开发库，§11.16）。真浏览器脚本共用一份 CDP 传输层 `scripts/lib/cdp.mjs`（`launch` / `waitFor` / `inFrame` / `evaluate` …）；这一轮新写的四个脚本走它：`e2e-locate.mjs` / `e2e-race-ui.mjs` / `e2e-stop.mjs` / `e2e-no-version.mjs`（`git grep -l "lib/cdp.mjs" -- scripts` 可核对）；更早的 `e2e-browser.mjs` / `e2e-showcase.mjs` / `e2e-edit-turn.mjs` / `e2e-save-edit.mjs` / `e2e-theme.mjs` / `e2e-credit.mjs` / `e2e-race.mjs` 以及截图用的 `shoot-docs.mjs` 仍各自内联一份"起 Chrome + 连 WebSocket"的代码——没迁的原因不是技术，是每迁一个都要整套重跑一遍才算数，而它们本来就稳定（见 §12）。
 
-**样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局；`web/css/race.css` 只放竞速面板的两列布局。令牌与皮肤机制见 §11.3。
+**样式**：`web/styles.css` 是唯一的全局样式表，开头四个令牌块（方案一明 / 方案一暗 / 方案二明 / 方案二暗），之后所有规则只引用令牌；`web/css/code-editor.css` 只放编辑器自己的布局；`web/css/race.css` 只放竞速面板的两列布局。令牌与皮肤机制见 §11.3；闸门的字面颜色扫描按目录收集 `web/css/*.css`（§11.15），TS 源里没有任何颜色字面值（`git grep -nE "#[0-9a-fA-F]{3,8}\b|rgba?\(" -- "web/*.ts" "web/*.tsx" "web/components/*.tsx"` 为空）。
 
 **状态只有一个来源**：`useProject(id)` 是唯一的状态容器，持有 `project`、`messages`、`files`、`validation`、`viewingVersion`、`live`。它暴露的 `send` / `stop` / `reload` / `viewVersion` 是组件改状态的**仅有途径**。组件之间不互相传状态——`Workbench` 之下没有任何兄弟组件间的回传链。竞速轮次不另开状态容器：`live.race` 是 `LiveTurn` 上的一个可选字段（`{lanes: {A, B}, result}`），`send(prompt, {race: true})` 时就把它初始化好，两列「运行中」立刻出现，而不是等第一个 `race_lane` 事件才冒出来。
 
@@ -694,7 +694,43 @@ App
 
 **验收**：`npm run e2e:race-ui` 47 过 / 0 败（两次真实模型轮次）。这条兜底**没有做变异验证**（去掉第三级再跑，要再烧两次真实轮次）；加上兜底之前的那次失败跑也没有留档，所以这里不引用"改前 N/M"。
 
-上面 §11.1–§11.14 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
+#### §11.15 对比度闸门的字面颜色扫描按目录收集，不维护文件名单（`4a81de8`）
+
+**背景**：闸门有两遍——令牌对的对比度（只扫 `styles.css`，因为令牌块只在那里）和"规则里不许出现颜色字面值"（必须扫所有规则文件，否则拆出去的文件是盲区）。规则文件从 `styles.css` 拆出 `web/css/code-editor.css` / `web/css/race.css` 时，字面扫描没跟上：新文件里写一个 `color: #888` 闸门看不见。
+
+**选择**：`scan()` 不动（一条规则一处实现），调用处改成 `readdirSync` 枚举 `web/css/` 下全部 `.css` 并排序，报错带文件名。再拆一个文件出来，闸门自动覆盖。
+
+**否决**：
+
+- **维护一份文件名单**：每拆一个文件要改两处（拆文件 + 改名单），漏改名单就是静默盲区——闸门绿了但没扫。按目录收集把"新增文件"的变化落点收敛为零处。
+- **把规则并回 `styles.css` 以回避问题**：文件长度不是问题所在，拆分是为了编辑器 / 竞速面板的布局规则各有归属；并回去只是让闸门不用改。
+- **扫整个 `web/` 树（含 TS 源）**：颜色字面值在 TS 源里目前是零（`git grep` 可复核，命令见 §9），扫它是为了防一个没发生的漂移；真要出现，代码评审第一眼就是它——闸门不替评审看所有东西。顺带如实记：补范围时 `web/css/` 下也是零违规——这次补的是**盲区**，不是一处已经漏过去的违规。
+
+**验收**：手动在 `race.css` 的 `.race-wait {` 里注入 `color: #888` → 闸门报 `web/css/race.css:L24` 并 `exit=1`；变异套件加第 7 例打在 `race.css` 上，要求**恰好**抓到一次。变异套件顺带补了一个守卫：锚文本在目标文件里不是恰好出现一次就记 `BAD`、跳过该例，而不是静默打不上还报绿。`npm run check:contrast`：224 组令牌对 + 7/7 变异，恢复后 `git diff` 为空。
+
+**边界（如实）**：字面扫描只看 CSS 规则文件；TS 源里没有颜色字面值是**现状**，不是闸门保证的不变量。要变成不变量，把上面那条 `git grep` 提成一行检查即可——没有提前加。
+
+#### §11.16 "重启归零"要有自己的探针，且变异要打在断言上而不是只打在产品代码上（本次）
+
+**背景**：`resetStaleRunning()` 是架构文档 §3 声称的规则，却没有任何测试碰过——同进程里 Set 锁永远自洽，这条规则只有换个进程才测得到。
+
+**调查中推翻了自己的一个假设（记下来，防止下一个人再踩）**：起因是"竞速途中崩溃会不会留下 `status='racing'` 的僵尸、让归零语句漏掉它"。查了两件事之后假设不成立——① `/race` 路由 `setProjectStatus(p.id, 'running')`，写进 DB 的是 `running`，`'racing'` 只是进程内另一把锁的名字；② 所有互斥检查（`DELETE` / 还原 / 手动保存 / `run` / `race` / `pick`）读的都是进程内 `running` / `racing` 集合，**不读 DB 的 `status` 列**——进程重启后集合为空，残留的 `status` 不可能造成任何 409。残留值真实的危害只有一个：`GET /api/projects` 对外报告一个假状态（没有任何一轮能活过进程，列表却说还在跑）。
+
+**选择**：
+
+- `scripts/probe-restart.mjs`：用 `ATOMS_DATA_DIR` 指向临时目录，用 `db.mjs` 本身造三个项目（`running` / `racing` / `idle`），关掉父进程的库句柄后 spawn 一个 `server/index.mjs` 子进程（`PORT=8792`，清空全部模型凭据），只走 `GET /api/projects` 断言：两个在跑值归 `idle`、`idle` 不受影响；再用一个独立的短连接在实例活着时写一个 `racing`，断言它**不会**被清（归零只发生在启动那一刻）；最后断言临时目录被删掉、`DB_PATH` 落在临时目录里（开发库从没被打开）。
+- `db.mjs` 导出 `close()`：服务进程从不关库，但探针需要——父进程握着库句柄时，Windows 上这个库文件删不掉（能共享读写 ≠ 能删除），临时目录收不干净。
+- 归零语句从 `= 'running'` 改成 `IN ('running', 'racing')`。**这是防御性的，不是修一个已发生的 bug**：产品代码目前不往 DB 写 `racing`，但前端 `Project.status` 的类型契约声称 DB 可能返回它；归零语句只认 `running` 等于赌"库里永远不出现类型上允许的值"，这个赌注没有闸门守，列进来更便宜。
+
+**否决**：
+
+- **把"重启后 `DELETE` 不再 409"写成断言**：409 看的是进程内集合，重启后恒为空——这条断言不管归零语句怎么写都是绿的，是恒真断言，不是覆盖。只有对 DB 值（`GET /api/projects` 的 `status`）的断言才能区分修复前后。
+- **用父进程的 `setProjectStatus` 在子进程启动后写状态**：那和"重启"的语义矛盾（重启后旧的写入者已经不存在），而且父进程握着句柄删不掉临时目录。改用一个写完即关的独立连接。
+- **给残留的 `racing` 写一篇"修了僵尸"的 ADR**：假设已经被证据推翻，不写。记的是**调查方法**：声称一个"残留状态 / 锁"的 bug 之前，先 grep 这个持久化值的每一个写入点、以及每一个读它的守卫——守卫读的是内存集合还是 DB 列，结论完全相反。
+
+**验收**：`npm run probe:restart` 7 过 / 0 败，零模型调用，跑完临时目录 0 残留。两次变异：① 归零语句退回 `= 'running'` → **恰好**"类型上允许的 racing 残留也被归零"一条红；② 独立连接改写 `idle` → **恰好**"实例运行期间写入的 racing 不会被误清"一条红（证明这条断言不恒真）。两次都恢复到原文件（字节相等）。
+
+上面 §11.1–§11.16 是"已经重新考虑过的决定"。下面这张表回答的是另一个问题：**下一个变化来的时候，该去哪里改**——凡是没有落点的改动，就是架构危险信号，先别动手。
 
 | 想改什么 | 只改这里 | 为什么只需改这里 |
 |---|---|---|

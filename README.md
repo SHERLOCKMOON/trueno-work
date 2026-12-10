@@ -68,6 +68,7 @@ npm run test:locate          # 17 项：元素路径 → 源码行的纯函数�
 npm run e2e:locate           # 24 项：真浏览器，在沙箱 iframe 里点元素 → chip 带行号 → 跳代码视图闪行 → 刷新保持
 npm run probe:race           # 17 项 + 2 跳过：竞速 API（409 互斥 / lane 版本不动 current_version / 采用 / 回放形状）；跳过的 2 项需模型
 npm run e2e:race             # 33 项：真调模型跑一次竞速 → 两个不同产物 → 采用 B → 当前版本 = B
+npm run probe:restart        # 7 项：起独立实例验证"重启归零"（残留 running 归 idle / idle 不动 / 启动后不再清）；不调模型、不碰开发库
 npm run e2e:race-ui          # 47 项：真浏览器竞速全流程（开关 → 并排两列实时过程 → 采用 → 不弹回预览 → 刷新保持）；每跑一次 = 两个真实模型会话
 npm run e2e:no-version       # 17 项：真浏览器 + fetch 垫片回放 SSE（不调模型）：agent 没产出文件时给一句说明 +「没产出新版本」标签，刷新后还在；收尾后实时区不残留
 npm run e2e:stop             # 22 项：真浏览器 + 一次真实轮次，1.2s 后点「停止」：服务端真的取消（不落半成品版本、只落一条「已停止」气泡）、输入框解锁、刷新后气泡还在
@@ -186,6 +187,7 @@ scripts/
   probe-gate-api.mjs     意图门卫 API 探针（19 项）：拦截 / 放行 / 落库顺序 / 设计模式归属不绕过门卫
   probe-tools.mjs        工具边界的能力探针（29 项）：点名 bash / 无关键词诱饵 / 干净需求 → pi 会话实际工具集 == 白名单
   probe-save-edit.mjs / probe-export.mjs / probe-publish.mjs / probe-race.mjs   分项 REST 探针（25 / 18 / 24 / 17+2 项）
+  probe-restart.mjs                                                              重启归零探针（7 项；独立数据目录 + 独立端口 :8792 的子进程实例）
   test-locate.mjs        元素 → 源码行定位的纯函数单测（17 项）
   e2e-race.mjs           竞速 REST 端到端（33 项，真调模型）
   shoot-docs.mjs         笔试文档截图：真跑 agent，建临时项目，结束时删
@@ -250,6 +252,8 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 顺带修掉一个独立的真实 bug：上一个项目晚到的 `load()`（`send` 收尾的 `setTimeout(load, 400)`）会把它的 project/messages 写进当前项目的工作台（名字、版本号串台；延迟旧 GET 1500ms 可确定性复现）。修法是 `<Workbench key={route.id}>`，切项目即重挂载。该 bug **不是**上述 e2e 失败的原因（复现时按钮始终在 DOM）。
 
 ## 7. 可扩展点（怎么继续）
+
+每一项"改哪里、为什么只需改那里"的完整对照表在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §11 末尾（"已有的扩展点"）；这里只列最常问的几条。
 
 - **换模型**：`ATOMS_MODEL` + 网关 URL 即可，不需要改代码；`kernel.mjs` 的 `resolveProvider()` 是唯一入口。
 - **加工具**：`kernel.mjs` 的 `customTools` 数组加一项，**同时**把它加进 `AGENT_TOOLS`（传给 `createAgentSession({ tools })` 的白名单，也是越界检测的依据），**再**在系统提示末尾那行 `Available tools: …` 里加一句说明——三处，少一处就是"工具存在但 agent 不知道"或"agent 想用却被判越界"。**不要用 `allowedToolNames`**：0.73.1 里被静默忽略（见 §4 第一条）。

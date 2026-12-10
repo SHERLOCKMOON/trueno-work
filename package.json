@@ -28,6 +28,7 @@
     "probe:export": "node scripts/probe-export.mjs",
     "probe:publish": "node scripts/probe-publish.mjs",
     "probe:race": "node scripts/probe-race.mjs",
+    "probe:restart": "node --no-warnings=ExperimentalWarning scripts/probe-restart.mjs",
     "e2e:race": "node scripts/e2e-race.mjs",
     "e2e:race-ui": "node scripts/e2e-race-ui.mjs",
     "test:locate": "node scripts/test-locate.mjs",

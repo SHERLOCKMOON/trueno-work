@@ -15,13 +15,17 @@ const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
 
+// 服务进程从不关库（活到进程结束，句柄随进程回收）。导出 close 是给"用完即弃的库"用的：
+// 测试探针用本模块造完数据后起一个子进程 server 读同一个库文件；父进程不松手，这个库文件在 Windows 上就删不掉（能共享读写 ≠ 能删除），临时目录收不干净。
+export function close() { db.close(); }
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS projects (
   id          TEXT PRIMARY KEY,
   slug        TEXT UNIQUE NOT NULL,
   name        TEXT NOT NULL,
   prompt      TEXT NOT NULL DEFAULT '',
-  status      TEXT NOT NULL DEFAULT 'idle',   -- idle | running | error
+  status      TEXT NOT NULL DEFAULT 'idle',   -- 服务端只写 idle | running（从不写 error）；重启时归零，见 resetStaleRunning
   current_version INTEGER NOT NULL DEFAULT 0,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
@@ -99,10 +103,14 @@ export async function setProjectStatus(id, status) {
   db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), id);
 }
 
-// 进程内的 running 锁不持久：server 重启/崩溃时在跑的项目会在 DB 里永远留一个 running，
-// 表现为"按钮一直显示运行中、再发消息 409"。启动时统一归零——没有任何一轮能活过进程。
+// 进程内的 running 锁不持久：server 重启/崩溃时在跑的项目会在 DB 里永远留一个 running。
+// 服务端的互斥检查看的是进程内 Set（重启后为空），所以残留值不会造成 409——危害是 API 对外报告一个假状态：
+// 没有任何一轮能活过进程，列表却说"还在跑"。启动时统一归零。
+// 归零语句把 racing 也列进来，是防御性的：当前产品代码只往 DB 写 running（/race 也写 running，见 routes.mjs 的 race 路由），
+// 'racing' 目前只存在于进程内 Set 和前端的类型联合里。但 Project.status 的类型契约声称 DB 可能返回 'racing'，
+// 归零语句若只认 running，就是在赌"DB 里永远不出现类型上允许的值"——这个赌注没有闸门守，列进来更便宜。
 export async function resetStaleRunning() {
-  return db.prepare("UPDATE projects SET status = 'idle' WHERE status = 'running'").run();
+  return db.prepare("UPDATE projects SET status = 'idle' WHERE status IN ('running', 'racing')").run();
 }
 
 export async function setProjectName(id, name) {
