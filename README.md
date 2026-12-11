@@ -50,6 +50,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down -v        
 验收时可以给脚本指端口和工作目录（两个变量都跟上 server 的）：`BASE_URL=http://127.0.0.1:8788 ATOMS_WORK_DIR=./data-local-deploy/work npm run e2e:showcase` → 31/31。
 2026-12-09 本机 Docker Desktop 28.0.1 实测：首次构建约 3.5 分钟（拉 `node:22-bookworm-slim` + `npm ci` + vite build），镜像 761 MB，容器 2s 内 health、Docker 自身 HEALTHCHECK `healthy`，`docker restart` 后项目与版本仍在（数据在挂载卷上）。容器内跑一轮真实生成 14.0s：工具集 == 白名单、无 bash、`assets/empty.svg` 进版本、发布页 svg 内联为 data URI。
    **用最终提交重建（`bb0c2d3`，2026-12-10 16:24）**：`docker compose … build` 4 分 21 秒（`npm ci` 层缓存命中，vite 构建 0.8s），镜像 `60ffb0839d0a` 761 MB；容器启动 8s 内 `/api/health` ok、Docker HEALTHCHECK `healthy`。对 `:8788` 跑了 5 个不调模型的 REST 探针全过：`probe:publish` 24/24 · `probe:gate` 19/19 · `probe:export` 18/18 · `probe:save` 25/25 · `probe:race` 17 通过 / 0 失败 / 2 跳过；容器数据卷里原有的 3 个项目完好、无临时项目残留。这一轮没有在容器里重跑真实生成（上面那轮 14.0s 的记录是旧镜像上的；代码路径与开发实例同一份，开发实例上 10 个真实模型 e2e 套件刚全过）。
+   **用最终代码重建（2026-12-11 11:40）**：镜像 `4f51c21a725c` 761 MB，`docker compose … build` 131 秒；容器 `running/healthy`，`/api/health` 一次即通。**镜像内的 `server/*.mjs` 与宿主机上跑过全量回归的那份逐字节相同**（在容器内用 `sha256sum` 比对 4 个文件全一致；对照——上一版镜像在这一步报的是"不同"，而且没有 `zip.mjs`）。数据卷重建前后一致：3 个项目 / 6 个版本 / 36 条消息，完整性 `ok`，7 个工作区文件哈希不变。对 `:8788` 跑 6 个不调模型的套件全过：`probe:publish` 24 · `probe:gate-api` 19 · `probe:export` 37 · `probe:save` 25 · `probe:race` 17（2 跳过）· `probe:tree` 20（真浏览器）。**并在容器里真跑了一轮生成**：`e2e:showcase` 31/31（真调模型，v1 → 改一轮得 v2 → `DELETE → 200`），跑完 `/api/health` 的 `toolsOk: true`、工具表 == 白名单 6 个、无 shell 工具；数据卷回到 3 / 6 / 36、7 个文件，无临时项目残留。
 
 **验收脚本**（需要本机 Chrome；会真的调一次模型，约 30s）：
 
@@ -64,7 +65,13 @@ npm run probe:intent         # 24 项：分类器单测（含糊 / 越界 / 注�
 npm run probe:save           # 25 项：手动存版 API（400 / 422 / 409 / 落库形状 / 下一轮 agent 读到手改内容）+ build vs edit 轮耗时
 npm run e2e:save             # 30 项：真浏览器在线编辑（改 → 存 → 版本 +1 → 不跳预览 → agent 下一轮基于手改）
 npm run e2e:edit             # 10 项：真浏览器发一句修改需求 → edit 轮（不出计划卡）→ 出新版本 → 跳到预览
-npm run probe:export         # 18 项：导出 HTML API（单文件、CSS/JS 内联、svg 转 data URI、无外链、文件名、404）
+npm run probe:export         # 37 项：导出 HTML API（单文件、CSS/JS 内联、svg 转 data URI、无外链、文件名、404）
+npm run probe:zip           # 22 项：ZIP 字节格式（本地头 / 中央头 / EOCD、UTF-8 文件名标志、目录项在前、固定日期）+ 两个导出入口的一致性
+npm run mutate:zip          # 7：逐个把 ZIP 写入器的 7 处改坏，每处恰好红对应断言
+npm run probe:tree          # 20 项：代码视图的工程文件树（真浏览器量 DOM：目录 / 文件、二级缩进、顺序、折叠）
+npm run mutate:tree         # 5：把文件树的 5 处规则改坏，每处红对应断言，收尾在真实源码上重建
+npm run probe:gate-stop     # 7 项：门卫阶段停止（桩模型，不调真实模型）——用户取消 vs 自己的超时 必须走不同结果
+npm run mutate:gate-stop    # 4/4：把「取消来源判别」改坏，恰好红对应断言
 npm run test:locate          # 17 项：元素路径 → 源码行的纯函数单测（id / class / nth-of-type 平局 / 脚本生成 / 歧义）
 npm run e2e:locate           # 24 项：真浏览器，在沙箱 iframe 里点元素 → chip 带行号 → 跳代码视图闪行 → 刷新保持
 npm run probe:race           # 17 项 + 2 跳过：竞速 API（409 互斥 / lane 版本不动 current_version / 采用 / 回放形状）；跳过的 2 项需模型
@@ -72,13 +79,14 @@ npm run e2e:race             # 33 项：真调模型跑一次竞速 → 两个�
 npm run probe:restart        # 7 项：起独立实例验证"重启归零"（残留 running 归 idle / idle 不动 / 启动后不再清）；不调模型、不碰开发库
 npm run e2e:race-ui          # 47 项：真浏览器竞速全流程（开关 → 并排两列实时过程 → 采用 → 不弹回预览 → 刷新保持）；每跑一次 = 两个真实模型会话
 npm run e2e:no-version       # 17 项：真浏览器 + fetch 垫片回放 SSE（不调模型）：agent 没产出文件时给一句说明 +「没产出新版本」标签，刷新后还在；收尾后实时区不残留
-npm run e2e:stop             # 22 项：真浏览器 + 一次真实轮次，1.2s 后点「停止」：服务端真的取消（不落半成品版本、只落一条「已停止」气泡）、输入框解锁、刷新后气泡还在
+npm run e2e:stop             # 45 项，两阶段：真浏览器 + 真实轮次。A 阶段在门卫还在分类时点「停止」（此时 intent=0、没有任何工具事件）；B 阶段等第一张工具卡出现后再点（intent=1）。两阶段都断言：只落一条「已停止」气泡、不落版本、文件逐字节不变、输入框解锁
 npm run check:contrast       # 皮肤闸门：224 组对比度 + 字面颜色扫描（styles.css 和 web/css/ 下的规则文件都扫）；再跑 7 种缺陷注入，每种必须恰好抓到一次
 npm run e2e:theme            # 13 项：真浏览器四组合（两皮肤 × 明暗）计算样式、刷新保持、脏值回默认、顶栏不溢出
 npm run probe:publish        # 24 项：公开页署名条契约（在 /view 上、不在预览上、404 带品牌、?n= 钉旧版）——纯 REST 不调模型
 npm run e2e:credit           # 15 项：真 Chrome + 敌意全局 CSS，证明署名条宿主没被藏、字色没被置透明、手机视口不溢出
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
 node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 7 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
+node scripts/shoot-docs-v2.mjs  # 重截 docs/screens/*.png 全部 13 张（笔试文档 §4 的图）：每个工作流建临时项目、真跑 agent、结束即删；逐张检查 PNG 头与尺寸并打印判定表。ONLY=<正则> 只跑匹配的工作流
 ```
 
 ## 2. 它能做什么（已验证的能力）
@@ -202,7 +210,7 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 
 ## 6. 当前进度与已知缺口
 
-**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用。最新全量回归见下方「验证记录（2026-12-10，`c5f94a1`）」。
+**完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用。最新全量回归见下方「验证记录（2026-12-11，全量回归 29 个套件）」。
 **意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20（当时 20 项，现为 24 项，见下方最新记录）· `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见笔试文档 §4.2 / §4.3。
 **工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在笔试文档 §4.3「踩过的坑」。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
@@ -218,7 +226,9 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 **检查器误报修复 + 自测**：提交 `d19a80b`。`npm run check` 里的非 ASCII 扫描在 HEAD 上是红的（把 `server/intent.mjs` 里两处合法写法误报了）。修的是状态机本身而不是加豁免，并加 `scripts/test-strip-strings.mjs` 10 例钉住，已接进 `npm run check`。
 **竞速面板实时进度兜底**：提交 `c5f94a1`。竞速列在模型"只想不写"的窗口里只有「正在生成…」；现在按 工具调用 → 文本尾巴 → 「已执行 N 步」三级兜底，第三级是单调递增的计数，不依赖时序。
 **工程 ZIP 导出 + 工程文件树**：提交 `c07778e`。代码视图左侧是可折叠的文件树（目录 / 文件、二级缩进），工具栏和发布对话框各有一个「下载 ZIP」，指向同一个 `GET /projects/:id/export.zip?n=`；包是零依赖手写的 STORE 写入器产出（`server/zip.mjs`），顶层文件夹 `<slug>-v<n>/`，内附 `README.md` 和可双击打开的 `app.html`。§11.8 否决 ZIP 的理由（要新依赖）被推翻：不压缩就不需要依赖。探针用三份互不相关的实现交叉校验（自测 EOCD 遍历 / `tar.exe` / Python `zipfile`），`probe:zip` 22/22 + 变异 7/7；`probe:tree` 20/20 + 变异 5/5（第 5 例是「无版本项目不得渲染下载 ZIP」——评审发现的用户可见 bug）。完整取舍见 ARCHITECTURE §11.17。
+**门卫阶段停止 = 真取消（上一条"停止"漏掉的半个）**：2026-12-11。上一条修复（`7d4c94d`）只覆盖了 agent 已经在跑的时候；如果用户在**门卫还在分类**的那一两秒里点「停止」，落下的是「没动手 · 没听明白要做什么」而不是「已停止」。根因：pi-ai 的 `completeSimple` 被中止时不抛错，而是正常 resolve 出空内容，门卫把它读成"模型没返回内容"，照 fail-closed 落进了 `unclear`。更隐蔽的是 `/run` 和 `/race` 当时各写了一份门卫块，改了一处漏了一处。修法：取消的判别看「是不是**请求的 signal** 被取消」（区别于我们自己的 8 秒超时——两者共用同一个 `AbortController`）；门卫抽成 `runGate()` 给 `/run` 和 `/race` 共用，「已停止」的落库抽成 `persistStopped()`。**这个缺陷是被测试的重写抓出来的**：旧的 `e2e:stop` 靠 `sleep(1200)` 蒙阶段，而分类实测只要 1.1–1.7 秒，所以有时落在门卫里、有时落在 agent 里；它"通过"是因为断言只写了"有气泡"，没写"气泡写的是什么"。把断言收紧成"必须是『已停止』"后稳定报 17 过 / 5 红。现在 `e2e:stop` 是两阶段 45 项（A = 门卫中停止，B = 第一张工具卡出现后停止；两阶段都断言不落版本、文件逐字节不变）+ `probe:gate-stop` 7 项（桩模型，分别模拟取消 / 超时 / 空输出）+ `mutate:gate-stop` 4/4。详见 ARCHITECTURE §12 #21。
 
+**验证记录（2026-12-11，全量回归 29 个套件，全部 exit=0，合计 517.9 秒）**：`npm run check` 全过（`tsc` + 状态机自测 10/10 + 工具白名单）· `scan:secrets` CLEAN · `npm run e2e` 103/103 · `e2e:showcase` ALL PASS · `probe:intent` 24/0 fail · `probe:gate` 19/0 fail · `probe:tools` 29/0 fail · `probe:save` 25/0 failed · `e2e:save` 30/0 failed · `e2e:theme` 13/13 · `e2e:credit` 15/15 · `e2e:edit` 10/10 · `probe:export` 37/37 · `probe:publish` 24/0 failed · `probe:race` 17/0 failed / 2 skipped · `e2e:race` 33/0 failed · `e2e:race-ui` 47/0 failed · `test:locate` 17/17 · `e2e:locate` 24/0 failed · `e2e:no-version` 17/0 failed · **`e2e:stop` 45/0 failed（两阶段重写）** · `check:contrast` 224/0 failed · `probe:restart` 7/0 failed · `probe:zip` 22/0 failed · `probe:tree` 20/0 failed · `mutate:zip` 7/7 killed · `mutate:tree` 5/5 killed · **`probe:gate-stop` 7/0 failed** · **`mutate:gate-stop` 4/4 killed**。这套结果是**对着最终代码**跑的（修复之后的代码，见上方门卫阶段停止那一条）；每个套件的日志留档，数字由脚本从日志解析（不是手抄）。过程留痕：缺陷是在**上一轮**全量回归里被抓出来的——把 `e2e:stop` 的断言从"有气泡"收紧成"是『已停止』"之后，它报 17 过 / 5 红（那一轮 26/27）；修完才有上面这份 29/29。
 **验证记录（2026-12-11，`c07778e`，仅本轮新增与受影响的套件，未跑全量回归）**：`npm run check` 全过（`tsc` + 状态机自测 10/10 + 工具白名单）· `npm run e2e` 103/103（34.0 s，`console errors: none`；评审修复后重跑）· `probe:export` 37/37 · `probe:zip` 22/22 · **新增 `mutate:zip` 7/7**（每次恢复后 `bytes=6821`，与磁盘上的 `server/zip.mjs` 一致）· **新增 `probe:tree` 20/20**（自建自删夹具，跑完 `temp=0`）· **新增 `mutate:tree` 5/5**（跑完在真实源码上重建并复跑探针 20/20）· `e2e:save` 30/30 · `check:contrast` 224/224。开发库 11 个项目完好、无临时项目残留。本轮**没有重跑**的套件不在此列，上一次全量回归仍是下方 `1951b76` 那一条。
 
 **提交前评审（同一提交，独立评审员读未提交改动，SEVERE 0 / CORRECTNESS 2 / NIT 5）后的修复**，每条都有"把 bug 放回去 → 恰好对应断言变红"的证据：① **用户可见 bug**——「下载 ZIP」曾无条件渲染，新项目（`version=0`）点代码页签会请求 `export.zip?n=0`，浏览器把 404 的 JSON 存成 `<slug>-v0.zip`。修法：入口按 `version > 0` 渲染（和 `App.tsx` 的导出门同一个条件）。探针加了一个**无版本**夹具断言链接不存在，`mutate:tree` 第 5 例把门换回恒真 → 2 条红。② `zipFiles` 的 `prefix` 曾按原值判断、按规范化值拼接，`prefix="."` 会拼出 `/index.html`；路由不会传这种值（潜在缺陷），但它是导出的可复用函数。修后 `probe:zip` 加一条断言（22 → 里含此条）。③–⑤ 探针脚本自身的可靠性：`probe-zip` 建临时目录在 `try` 之外（中途抛异常会留垃圾）；`probe-tree` 删掉一条恒真的 `check(true, …)`、`b.close()` 包进自己的 `try`（它抛异常会吞掉后面的 DELETE 清理）；`mutate-tree` 末行的"恢复校验"曾是自己和自己比（恒真），改成与开跑前抓的原始字节比。**没修、如实留档**：文件树没有键盘导航契约（`role="tree"` 只有语义，无方向键 / roving `tabIndex`）；`zipFiles` 的 `mtime` 选项用本地时间、超长文件名被 `u16` 截断、两个死常量——都从路由不可达。

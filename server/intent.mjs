@@ -98,6 +98,11 @@ export async function classifyIntent(prompt, ctx = {}) {
     if (!intent) throw new Error(`unparseable classifier output: ${raw.slice(0, 120)}`);
     return { intent, reason: String(parsed.reason || '').slice(0, 80), source: 'model' };
   } catch (e) {
+    // 被**用户**取消不是"没听懂"：原样上抛，由路由落「已停止」。在此之前取消也走下面的 fail-closed 分支，
+    // 结果是用户在门卫阶段点停止、对话里却留下"没动手 · 没听明白要做什么"——把自己的停止说成模型的困惑（e2e-stop 抓到）。
+    // 判据只认请求信号（reqSignal.aborted = 客户端断开/点了停止）。同一个 AbortController 还被 8s 超时使用：
+    // 超时打的 abort 和用户停止形状完全一样，若只看 e.aborted，模型一次慢响应就会被告知"已停止"——所以这里用来源区分。
+    if (e?.aborted && reqSignal?.aborted) throw e;
     // fail-closed：分类器不可用 ≠ 放行。按"没听懂"处理，让用户重说；绝不在不确定时让 agent 动文件。
     console.warn(`[atoms] intent classifier failed (${e?.name || 'Error'}: ${e?.message || e}); treating as unclear`);
     return { intent: 'unclear', reason: '没听清，请再说具体一点', source: 'fallback' };
@@ -162,8 +167,18 @@ Platform facts (do not invent beyond these):
 - The user changes the app by describing the change in one sentence. There is no terminal, no package install, no server-side code.
 - What it cannot do: user accounts, payments, sending email/SMS, secrets/API keys inside the app, installing packages, anything outside a single web page.`;
 
-/** 取一次 completeSimple 的纯文本；stopReason=error 时抛错——pi-ai 不抛异常而是返回 error 消息，静默会变成空回复。 */
+/**
+ * 取一次 completeSimple 的纯文本；stopReason=error 时抛错——pi-ai 不抛异常而是返回 error 消息，静默会变成空回复。
+ * 被取消同理：pi-ai 对 abort **不抛异常**，而是 resolve 一条 stopReason:'aborted'、content 为空的消息（实测）。
+ * 不识别它的话，空串会一路走到"unparseable classifier output"，被当成分类器故障（e2e-stop 抓到的正是这条）。
+ * 抛出的错误带 aborted 标记：调用方据此区分"用户停的"和"模型坏了"，两者对用户说的话完全不同。
+ */
 function textOf(msg) {
+  if (msg.stopReason === 'aborted') {
+    const e = new Error('intent call aborted');
+    e.aborted = true;
+    throw e;
+  }
   if (msg.stopReason === 'error') throw new Error(msg.errorMessage || 'model call failed');
   return (msg.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
 }
@@ -173,8 +188,11 @@ function textOf(msg) {
  * @param {string} prompt
  * @param {Record<string,string>} files 当前版本的文件
  * @param {Array<{role:string,content:string}>} history
+ * @param {{signal?: AbortSignal}} [opts] signal = 请求信号（客户端断开/点停止）。传入后，被用户取消时抛 aborted 错误（路由落「已停止」）；
+ *   自己的超时不算用户取消——两种 abort 的 stopReason 相同，只能按来源区分（同 classifyIntent）。
  */
-export async function answerQuestion(prompt, files = {}, history = []) {
+export async function answerQuestion(prompt, files = {}, history = [], opts = {}) {
+  const reqSignal = opts.signal;
   const { model, apiKey } = makeChatModel();
   const fileList = Object.keys(files);
   // 文件全文可能很大，只给前 ~1500 字符/文件：回答"这个按钮是哪段代码"够用，又不把分类/回答拖成一次完整生成。
@@ -192,6 +210,8 @@ export async function answerQuestion(prompt, files = {}, history = []) {
   msgs.push({ role: 'user', content: `Current app files:\n${ctx}\n\nQuestion: ${prompt}`, timestamp: Date.now() });
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), CLASSIFY_TIMEOUT_MS * 6);
+  // 客户端断开也要取消这次回答：用户已经不看了，没必要再烧 token。
+  reqSignal?.addEventListener('abort', () => ac.abort(), { once: true });
   let msg;
   try {
     msg = await completeSimple(model, {
@@ -201,5 +221,10 @@ export async function answerQuestion(prompt, files = {}, history = []) {
   } finally {
     clearTimeout(timer);
   }
-  return textOf(msg);
+  try {
+    return textOf(msg);
+  } catch (e) {
+    if (e?.aborted && !reqSignal?.aborted) throw new Error('answer timed out');  // 自己的超时：普通失败，不是用户停止
+    throw e;
+  }
 }

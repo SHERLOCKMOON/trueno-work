@@ -55,6 +55,8 @@
   │                         │                        │                      │                          │              │
   │   [question]  ◀─ answered ─ answerQuestion（只读，不碰文件）           │                          │              │
   │   [unclear/off_scope] ◀─ guarded ─ guardReply（不跑 agent）            │                          │              │
+  │  ↑ question / guarded 这两支连同 classifyIntent 都在 routes.mjs 的 runGate() 里，/run 与 /race 共用                  │
+  │    用户在门卫期间点「停止」→ persistStopped() → 只落一条「已停止」气泡，不落版本、不跑 agent                        │
   │                         │                        │                      │                          │              │
   │                         │── runTurn ───────────────────────────────────▶│ createAgentSession       │              │
   │◀─ plan / tool_start ────│◀────────────── pi 事件翻译 ───────────────────│ read · write · edit       │              │
@@ -160,6 +162,8 @@ SQLite（`node:sqlite`，WAL 模式，外键开启）。路径 `ATOMS_DB_PATH`�
 - 规则层只拦确定性极高的两类：空话寒暄（省 1 秒等待）和明文注入特征（这些话不该进模型）。不写更多正则——中文表达太杂，正则要么漏要么误杀。
 - 模型层是一次**没有任何工具**的 `completeSimple` 调用，`temperature 0`，超时 `ATOMS_INTENT_TIMEOUT_MS`（默认 8 秒）。
 - 任何失败（超时、解析不出 JSON、返回未知值）都落到 `unclear`。这是 **fail-closed**：最坏结果是让用户重说一遍，而不是乱改文件。
+- **唯一不落 `unclear` 的失败是"用户点了停止"**。`stopReason === 'aborted'` 有两个来源——请求的 signal（用户取消）和上面那个 8 秒超时——它们共用同一个 `AbortController`，单看 stopReason 分不出来。所以判别依据是 `reqSignal.aborted`：为真才把 `aborted` 往上抛（最终落一条「已停止」气泡）；为假说明是我们自己的超时，照旧 fail-closed 成 `unclear`。pi-ai 的 `completeSimple` 在中止时**不抛错**而是 resolve 出 `{ stopReason: 'aborted', content: [] }`，所以 `textOf()` 要显式把它翻译成 `aborted` 错误——否则一次取消会被当成"模型返回了空"而落进 `unclear`（旧缺陷，见 §12 #21）。
+- 回答追问（`question`）用的是同一个 signal，超时是分类的 6 倍（48 秒）；自己的超时抛普通错误，用户取消抛 `aborted`。
 
 **为什么不让主 agent 自己判断**：主 agent 手里有 `write`/`edit`，判断失误的代价是文件被改。门卫这次调用没有工具，最坏结果只是回了一句话。多花约 1 秒和几百 token，换来"误判不造成副作用"。
 
@@ -801,7 +805,7 @@ App
 | 调整门卫判定的口径 | `intent.mjs` 的 `CLASSIFY_PROMPT` / `TRIVIAL_RE` / `INJECTION_RE` | 策略全在一个文件；`kernel` 不知道门卫存在 |
 | 增删 QA 规则 | `validate.mjs` 的 `validateApp` | 工具 `validate_app`、手动存版接口、发布接口调的是同一个函数，不存在两套标准 |
 | 加一种 SSE 事件 | 后端 `emit` 一处 + `hooks.ts` 的 `handleEvent` 一个 `case` | 归约器是唯一消费入口。**先决定它落不落盘**：走 `emit()` 的会写一条 `messages(role:'event')`，裸 `send()` 的不写；要"刷新后还在"就得另存一份 assistant 消息（`version` / `no_version` / 停止气泡都是这么做的） |
-| 改"停止"的语义（比如改成"跑完但收起"） | `routes.mjs` 里 `abortWhenClientGone` 的两个调用点 + `hooks.ts` 的 `stop` / `send` 的 `finally` | 服务端取消句柄（`onSession` + `isCancelled`）是 `runTurn` 的入参契约，`kernel.mjs` 不知道谁在取消；前端只有 `stop` 和 `finally` 两个分支知道"这一轮是用户掐的"。**两处要一起改**——只改一边就是 §12 #18 的旧 bug（界面说停了，服务端没停） |
+| 改"停止"的语义（比如改成"跑完但收起"） | `routes.mjs` 里 `abortWhenClientGone` 的两个调用点、`runGate()` 里的门卫分支（经 `onIntent` 回调）与 `persistStopped()`，+ `hooks.ts` 的 `stop` / `send` 的 `finally` | 服务端取消句柄（`onSession` + `isCancelled`）是 `runTurn` 的入参契约，`kernel.mjs` 不知道谁在取消；前端只有 `stop` 和 `finally` 两个分支知道"这一轮是用户掐的"。**两处要一起改**——只改一边就是 §12 #18 的旧 bug（界面说停了，服务端没停） |
 | 加一种角色的呈现 | `ActivityCard.tsx` 的 `TOOL_ROLE` / `STAGE_META` + CSS 一个 `--<role>` 令牌 | 归属规则在服务端，前端只查表 |
 | 换皮 / 加一套皮肤 | `styles.css` 顶部加一个令牌块 + `ThemeSwitch.tsx` 的选项表 + `theme.ts` 的 `SKINS` 白名单 | 组件只引用令牌，不写颜色字面值；对比度闸门会自动校验新块（见 §11.3）；**选项表在 `ThemeSwitch.tsx`**——用户能选到什么由它决定，`theme.ts` 只管存取 |
 | 换模型 | 环境变量（`DEEPSEEK_API_KEY` / `ATOMS_MODEL` / `ATOMS_GATEWAY_URL`） | `resolveProvider` 是唯一读凭据的地方 |
@@ -891,8 +895,9 @@ App
 | 15 | 定位只覆盖 `index.html`，不映射 JS 生成的 DOM | 产物里由 `app.js` 动态创建的元素（列表项、弹层）选中后 chip 显示"脚本生成的元素 · 源码在 `app.js`"，**没有行号**；`styles.css` 里的规则也定位不到 | 映射 JS 生成 DOM → 源码行被否决为范围蔓延（§11.6）。真要做：`locate.ts` 加一个 `app.js` 的 `insertAdjacentHTML` / `createElement` 调用点索引，仍是纯函数 |
 | 16 | 早期浏览器脚本未迁到 `scripts/lib/cdp.mjs` | `e2e-browser` / `e2e-showcase` / `e2e-edit-turn` / `e2e-save-edit` / `e2e-theme` / `e2e-credit` / `e2e-race` / `shoot-docs` 共 8 个各自内联一份 CDP 连接（已迁的 4 个见 §9，`git grep -l "lib/cdp.mjs" -- scripts` 可核对）；改一处连接细节要改多处，§11.7 记的三个坑也无法由传输层统一保证 | 迁移是机械活：每个脚本把"起 Chrome + WebSocket + 消息分发"换成 `launch({port, tag})`，断言部分不动，但每迁一个都要整套重跑才算数。没迁不是因为难，是投入产出：它们现在稳定，而 `e2e-browser` 一套要 40s |
 | 17 | 竞速结果不进模型历史 | `buildHistory` 只认 user / `version` / `text` 三类，`kind:'race'` / `race_pick` / `race_lane` 全部丢弃。后果：用户选了 A 之后下一轮 `/run`，模型**不知道 B 曾存在、也不知道这一版来自竞速**——它只看到 `pick` 之后 `current_version` 对应的文件。目前无害（`pick` 不写 `kind:'version'`，但下一轮 agent 以工作区为准），但模型无法引用"另一个方案里那个布局" | `routes.mjs` 的 `buildHistory` 加一个分支：`assistant/race` → 把两条 lane 的 `summary` 以 `[方案 A] … / [方案 B] …` 拼成一条 assistant 文本，`race_pick` → `（已采用 A）`。**要先决定粒度**（§11.9），不要顺手加 |
-| 18 | ~~点「停止」之后，服务端这一轮的结果要刷新才看得到~~ **已修**（`7d4c94d`，见 §11.12） | 停止现在是服务端真取消：被中止的轮次不落版本，只落一条「已停止」气泡；前端轮询到服务端 `idle` 再重载。验收 `npm run e2e:stop` 22 项，变异验证 7 红 | 保留这一行是为了记录当初为什么没做：当时的判断是"真取消要 `prompt()` 支持 signal，而它没有"，于是停在了方案对比上。漏掉的是——取消入口本来就是 `session.abort()`，`prompt()` 在 abort 后正常 resolve，凭据是 `message_end` 的 `stopReason:'aborted'`。**教训：否定一条路之前，先把库里实际的取消 API 读一遍，而不是只读自己想用的那个参数** |
+| 18 | ~~点「停止」之后，服务端这一轮的结果要刷新才看得到~~ **已修**（`7d4c94d`，见 §11.12） | 停止现在是服务端真取消：被中止的轮次不落版本，只落一条「已停止」气泡；前端轮询到服务端 `idle` 再重载。验收 `npm run e2e:stop`（现为 45 项两阶段，见 #21），变异验证 7 红 | 保留这一行是为了记录当初为什么没做：当时的判断是"真取消要 `prompt()` 支持 signal，而它没有"，于是停在了方案对比上。漏掉的是——取消入口本来就是 `session.abort()`，`prompt()` 在 abort 后正常 resolve，凭据是 `message_end` 的 `stopReason:'aborted'`。**教训：否定一条路之前，先把库里实际的取消 API 读一遍，而不是只读自己想用的那个参数** |
 | 19 | `waitUntilIdle` 的 20s 上限到了、服务端仍在收尾时，会画出假 `idle` | 停止后前端每 600ms 轮询到 `idle`（上限 20s）。极端情况（模型重试中、`waitForIdle` 很慢）下上限先到，于是退回单次 `load()`，而 `load()` 的"服务重启后兜底"会把仍在 `running` 的项目画成 `idle`——下一次发送 409。日常轮次到不了 20s，但"到不了"没有实测数据支撑 | 兜底改成"读到的 `running` 持续超过 N 秒才当作重启遗留"，而不是"请求时没有在跑的流就当 `idle`"。这样不需要在 `load()` 里区分"正在停止"和"刚刷新" |
-| 20 | 竞速进行中点「停止」没有自动化覆盖 | `/race` 的中止分支（两条 lane 一起 `abort`，落**一条**「已停止」气泡，不落 `assistant/race`）只有代码审读。普通 `/run` 的同一条链路由 `e2e:stop` 钉住，`/race` 独有的是 `settled.some(aborted)` 之后的提前 `return` | 加一个 `e2e:stop-race`：发竞速 → 1s 后点停止 → 断言只有一条 `stopped` 气泡、没有 `kind:'race'`、`current_version` 不变。每次烧两条真实轮次，所以不进常规回归 |
+| 20 | 竞速**进行中**点「停止」没有自动化覆盖 | `/race` 的 agent 阶段中止分支（两条 lane 一起 `abort`，落**一条**「已停止」气泡，不落 `assistant/race`）仍然只有代码审读。**门卫阶段已不再有缺口**：`/run` 和 `/race` 现在走同一个 `runGate()`（见 #21），取消来源判别由 `probe:gate-stop` 7 项钉住、改坏 4 处各红一次。剩下没覆盖的只是 `settled.some(aborted)` 之后那个提前 `return` | 加一个 `e2e:stop-race`：发竞速 → 第一张工具卡出现后点停止 → 断言只有一条 `stopped` 气泡、没有 `kind:'race'` 的消息、两条 lane 都不再写文件 |
+| 21 | ~~在门卫还在分类时点「停止」，落的是「没听明白要做什么」而不是「已停止」~~ **已修**（2026-12-11） | `completeSimple` 中止时不抛错而是 resolve 出空内容，于是 `textOf()` 把"用户取消了"读成了"模型返回了空"，照 fail-closed 落进 `unclear`——用户明明点了停止，却被告知"没听明白要做什么"。更隐蔽的是：`/run` 的门卫块在 `abortWhenClientGone` **之前**就拿到了 signal，而竞速的路由当时还没有门卫块（两处各写一份，改了一处漏了一处）。修法：① `textOf()` 显式把 `stopReason==='aborted'` 翻成带 `aborted` 标记的错误；② `classifyIntent` 的 catch 只在 `reqSignal.aborted` 时重抛（自己的超时仍 fail-closed）；③ 门卫抽成 `runGate()`，`/run` 与 `/race` 共用，「已停止」的落库抽成 `persistStopped()`。验收：`e2e:stop` 重写成两阶段 45 项（A=门卫中停止，B=第一张工具卡出现后停止；两阶段都断言不落版本、文件逐字节不变），`probe:gate-stop` 7 项（桩模型，分别模拟取消 / 超时 / 空输出），`mutate:gate-stop` 4 个变异各红一次 | 这个缺陷是被测试的**重写**抓出来的，不是被新功能带出来的：旧的 `e2e:stop` 用 `sleep(1200)` 就点停止，自以为打断的是 agent 阶段；实测分类只要 1.1–1.7 秒，于是有时落在门卫里——它"通过"是因为断言只写了"有气泡"，没写"气泡写的是什么"。**教训：时序型测试必须断言落点（当时处在哪个阶段），不能靠 sleep 蒙对阶段**。怎么发现的：把断言收紧成"必须出现『已停止』"后，旧测试稳定报 17 过 / 5 红 |
 
 其中 **#2** 值得单独说：这是目前最可能被真实使用撞到的限制。现在的项目对话都不长，所以没有暴露；一旦有人在一个项目里聊上几十轮，每轮都会把整段历史重新发给模型。修起来很简单，但窗口大小需要实测——窗口太小，agent 会忘记自己三轮前定的架构。

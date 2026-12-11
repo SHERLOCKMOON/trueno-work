@@ -57,8 +57,73 @@ function abortWhenClientGone(res) {
     attach(session) { gone.sessions.add(session); },
     // kernel 在 session.prompt() 之前问一次：已经断了就别开跑。
     // 只靠 attach 里补一次 abort() 不够——会话建好之前断开时还没有 activeRun，abort() 是空操作。
-    get aborted() { return gone.aborted; },
+    // 还要看 res.destroyed：这个句柄在门卫分类（1~2s）之后才建立，close 可能早于上面的监听——
+    // 那一轮 gone.aborted 永远不会置位，用户在门卫刚结束的瞬间点停止，agent 会照常开跑。
+    get aborted() { return gone.aborted || res.destroyed; },
   };
+}
+
+/**
+ * 意图门卫：先判断该不该动手，再决定跑不跑 agent。/run 和 /race 共用这一份——
+ * "该不该做"是 prompt 的属性，两条路由各抄一遍的话，改规则时必然漏掉一边（这里就漏过"门卫阶段被停止"）。
+ *
+ * 三种结局（调用方只需看 handled）：
+ *   - { handled: true }  门卫拦截（unclear / off_scope）、已答（question）、或**门卫阶段被用户停止**：事件已发、消息已落，调用方 return；
+ *   - { handled: false } 放行给 agent。
+ *
+ * 门卫阶段被停止：项目在分类之前就置 running（否则并发的第二次发送会穿透 409），停止按钮因此早于 agent 出现；
+ * 而真实分类耗时 1.1–1.8s（实测 12 次，中位 1.4s）——用户在这段窗口点停止并不罕见。
+ * 在此之前这条路径落的是门卫的"没动手 · 没听明白要做什么"：取消被当成分类器故障、fail-closed 成 unclear，
+ * 等于把自己的停止说成模型的困惑，而且没有"确实停了"的凭据（e2e-stop 抓到）。
+ * 取消的事实由 intent.mjs 抛出的 aborted 错误携带（单一来源）；这里只把它翻译成对用户说的话——
+ * 和 agent 被打断时同一句 ABORTED_REPLY，刷新后看到的是同一种「已停止」气泡。
+ * 为什么不落进两条路由的通用 catch：那里会发 error 事件，把用户的停止报成"出错"。
+ *
+ * 为什么在 routes 层而不是 kernel：kernel 是"跑一轮"的纯机制，门卫是产品策略；策略会变，机制不该跟着改。
+ *
+ * @param {{p: object, prompt: string, curFiles: object, history: array, res: import('http').ServerResponse, send: Function, onIntent: Function}} a
+ *   onIntent：/run 传 emit（intent 事件要落库，回放时才能恢复 mode）；/race 传裸 send（见该路由的注释）。
+ */
+async function runGate({ p, prompt, curFiles, history, res, send, onIntent }) {
+  const hasApp = p.current_version > 0;
+  // 门卫阶段的两次模型调用（分类 / 只答不改）任意一次被取消 → 落「已停止」并结束本轮。
+  const stopped = async (fn) => {
+    try { return { value: await fn() }; } catch (e) { if (e?.aborted) { await persistStopped(p.id); return { stopped: true }; } throw e; }
+  };
+
+  // Express 5 的 req 上没有 signal（实测 undefined）；用连接关闭做取消信号。
+  const c = await stopped(() => classifyIntent(prompt, { appName: p.name, hasApp, signal: clientGone(res) }));
+  if (c.stopped) return { handled: true, stopped: true };
+  const verdict = c.value;
+  // intent 事件落库不是为了渲染（ChatPanel 的 toActivity 会跳过它），而是为了回放时能恢复 mode：
+  // 设计模式（点选元素后说话）的归属信号必须和工具事件存在一起，否则刷新后"设计师"卡会变回"工程师"。
+  onIntent({ type: 'intent', intent: verdict.intent, reason: verdict.reason, source: verdict.source, mode: turnMode(prompt) });
+
+  if (verdict.intent === 'unclear' || verdict.intent === 'off_scope') {
+    const text = guardReply(verdict.intent, verdict.reason, { hasApp });
+    await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: verdict.intent, guarded: true } });
+    send({ type: 'guarded', intent: verdict.intent, text });
+    send({ type: 'done', durationMs: 0 });
+    return { handled: true };
+  }
+  if (verdict.intent === 'question') {
+    const q = await stopped(() => answerQuestion(prompt, curFiles, history, { signal: clientGone(res) }));
+    if (q.stopped) return { handled: true, stopped: true };
+    try {
+      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text: q.value, intent: 'question' } });
+      send({ type: 'answered', text: q.value });
+    } catch (e) {
+      send({ type: 'error', message: `回答失败：${e?.message || e}` });
+    }
+    send({ type: 'done', durationMs: 0 });
+    return { handled: true };
+  }
+  return { handled: false };
+}
+
+/** 「已停止」气泡落库——agent 被打断（两条路由）和门卫阶段被停止（runGate）共用这一句，凭据只有一种。 */
+async function persistStopped(projectId) {
+  await db.addMessage({ projectId, role: 'assistant', kind: 'text', content: { text: ABORTED_REPLY, guarded: true, stopped: true } });
 }
 
 router.get('/health', (_req, res) => {
@@ -278,33 +343,8 @@ router.post('/projects/:id/run', async (req, res) => {
   // 为什么整块在 try 里：三条路线都以 return 结束，必须和 agent 路线共用同一个 finally——
   // 否则门卫拦截后 res.end()/running.delete 不会执行：流不关、项目永远卡在 running（探针实测抓到）。
   try {
-    const verdict = await classifyIntent(prompt, {
-      appName: p.name,
-      hasApp: p.current_version > 0,
-      // Express 5 的 req 上没有 signal（实测 undefined）；用连接关闭做取消信号。
-      signal: clientGone(res),
-    });
-    // intent 走 emit 落库（不是为了渲染——ChatPanel 的 toActivity 会跳过它——而是为了回放时能恢复 mode：
-    // 设计模式（点选元素后说话）的归属信号必须和工具事件存在一起，否则刷新后"设计师"卡会变回"工程师"）。
-    emit({ type: 'intent', intent: verdict.intent, reason: verdict.reason, source: verdict.source, mode: turnMode(prompt) });
-    if (verdict.intent === 'unclear' || verdict.intent === 'off_scope') {
-      const text = guardReply(verdict.intent, verdict.reason, { hasApp: p.current_version > 0 });
-      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: verdict.intent, guarded: true } });
-      send({ type: 'guarded', intent: verdict.intent, text });
-      send({ type: 'done', durationMs: 0 });
-      return;
-    }
-    if (verdict.intent === 'question') {
-      try {
-        const text = await answerQuestion(prompt, curFiles, history);
-        await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: 'question' } });
-        send({ type: 'answered', text });
-      } catch (e) {
-        send({ type: 'error', message: `回答失败：${e?.message || e}` });
-      }
-      send({ type: 'done', durationMs: 0 });
-      return;
-    }
+    const gate = await runGate({ p, prompt, curFiles, history, res, send, onIntent: emit });
+    if (gate.handled) return;
     // 流程模式由这里决定（kernel 只认 mode，不猜）：没有版本 = 首建，走完整五步；已有应用 = 后续轮次，跳过计划卡。
     // 设计模式（点选元素后说话）也按 edit：应用必然已存在（预览里才有东西可点），且用户说的是"改我看到的东西"。
     const mode = p.current_version === 0 && turnMode(prompt) !== 'design' ? 'build' : 'edit';
@@ -323,7 +363,7 @@ router.post('/projects/:id/run', async (req, res) => {
       // 用户点了停止（或页面关了）：服务端真的打断了 agent，这一轮的产出**不落版本**。
       // 写到一半的文件留在本轮的临时工作区里，下一轮会从当前版本重新铺一遍，不会被带进去。
       // 仍落一条消息：否则用户刷新后又回到"发了一句话、什么都没发生"（c788211 修掉的那类静默失败）。
-      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text: ABORTED_REPLY, guarded: true, stopped: true } });
+      await persistStopped(p.id);
     } else if (result.files && Object.keys(result.files).length) {
       const v = await db.addVersion({
         projectId: p.id,
@@ -407,31 +447,9 @@ router.post('/projects/:id/race', async (req, res) => {
   const history = await buildHistory(p.id);
 
   try {
-    const verdict = await classifyIntent(prompt, {
-      appName: p.name,
-      hasApp: p.current_version > 0,
-      signal: clientGone(res),
-    });
     // 门卫事件不包 lane：它是"这一句 prompt"的结论，两条 lane 共享，前端也只在顶层处理一次。
-    send({ type: 'intent', intent: verdict.intent, reason: verdict.reason, source: verdict.source, mode: turnMode(prompt) });
-    if (verdict.intent === 'unclear' || verdict.intent === 'off_scope') {
-      const text = guardReply(verdict.intent, verdict.reason, { hasApp: p.current_version > 0 });
-      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: verdict.intent, guarded: true } });
-      send({ type: 'guarded', intent: verdict.intent, text });
-      send({ type: 'done', durationMs: 0 });
-      return;
-    }
-    if (verdict.intent === 'question') {
-      try {
-        const text = await answerQuestion(prompt, curFiles, history);
-        await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text, intent: 'question' } });
-        send({ type: 'answered', text });
-      } catch (e) {
-        send({ type: 'error', message: `回答失败：${e?.message || e}` });
-      }
-      send({ type: 'done', durationMs: 0 });
-      return;
-    }
+    const gate = await runGate({ p, prompt, curFiles, history, res, send, onIntent: send });
+    if (gate.handled) return;
     // 两条 lane 并行（各 50s 级的 build 轮，串行 = 等两倍）。错误按 lane 隔离：一条挂了另一条照常落版本，
     // 所以每条 lane 自己 catch，Promise.all 永不 reject；全局 catch 只兜门卫/落库自身的异常。
     const started = Date.now();
@@ -451,7 +469,7 @@ router.post('/projects/:id/race', async (req, res) => {
     // 用户点了停止：两条 lane 都被打断，谁的结果都不落。也不写 kind:'race' 消息——那会回放成一张两列皆红的"对比"卡，
     // 而真实情况是"这场竞速没比"，用一条"已停止"说清楚（和 /run 被打断时同一句话）。
     if (settled.some((r) => r.aborted)) {
-      await db.addMessage({ projectId: p.id, role: 'assistant', kind: 'text', content: { text: ABORTED_REPLY, guarded: true, stopped: true } });
+      await persistStopped(p.id);
       return;
     }
 

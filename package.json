@@ -39,6 +39,8 @@
     "e2e:locate": "node scripts/e2e-locate.mjs",
     "e2e:no-version": "node scripts/e2e-no-version.mjs",
     "e2e:stop": "node scripts/e2e-stop.mjs",
+    "probe:gate-stop": "node --no-warnings=ExperimentalWarning scripts/probe-gate-stop.mjs",
+    "mutate:gate-stop": "node --no-warnings=ExperimentalWarning scripts/mutate-gate-stop.mjs",
     "test:strip": "node scripts/test-strip-strings.mjs"
   },
   "dependencies": {
