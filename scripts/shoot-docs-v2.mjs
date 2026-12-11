@@ -101,7 +101,9 @@ const E = {
   composer: `!!document.querySelector('.composer textarea') && !document.querySelector('.composer textarea').disabled`,
 };
 const stageTab = (prefix) => ev(`(() => { const t = [...document.querySelectorAll('.stage-tab')].find(t => t.textContent.trim().startsWith(${JSON.stringify(prefix)})); if (!t) return false; t.click(); return true; })()`);
-const seg = (group, text) => ev(`(() => { const s = [...document.querySelectorAll('.theme-switch .seg')].find(s => s.getAttribute('aria-label') === ${JSON.stringify(group)}); const btn = s && [...s.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (!btn) return false; btn.click(); return true; })()`);
+// 「主题」菜单：点按钮展开，再点名字匹配的那一项（菜单项是 menuitemradio，文字在 .theme-option-name 里）。
+const look = (name) => ev(`(async () => { document.querySelector('.home-hero .theme-btn').click(); await new Promise(r => setTimeout(r, 80));
+  const item = [...document.querySelectorAll('.theme-menu [role=menuitemradio]')].find(i => i.querySelector('.theme-option-name').textContent === ${JSON.stringify(name)}); if (!item) return false; item.click(); return true; })()`);
 const scrollChat = () => ev(`(() => { const l = document.querySelector('.chat-list'); if (l) l.scrollTop = l.scrollHeight; return !!l; })()`);
 const rolesSeen = () => ev(`[...new Set([...document.querySelectorAll('.activity .who')].map(e => e.textContent.trim()))]`);
 const expandThinking = async () => { const x = await ev(`document.querySelector('.live-turn .think-head')?.getAttribute('aria-expanded')`); if (x === 'false') { await ev(`document.querySelector('.live-turn .think-head').click()`); await sleep(400); } return x; };
@@ -230,14 +232,14 @@ try {
 
   await tryStep('skin', async () => {
     await goto('/');
-    if (!(await wait(`!!document.querySelector('.theme-switch .seg')`, 25000))) throw new Error('主题开关没渲染出来');
-    await seg('皮肤', '方案二'); await seg('外观', '深色');
-    if (!(await wait(`document.documentElement.dataset.skin === 'two' && document.documentElement.dataset.theme === 'dark'`, 5000))) throw new Error('皮肤/主题没切到 two/dark');
+    if (!(await wait(`!!document.querySelector('.theme-switch .theme-btn')`, 25000))) throw new Error('「主题」按钮没渲染出来');
+    await look('方案二 · 深色');
+    if (!(await wait(`document.documentElement.dataset.skin === 'two' && document.documentElement.dataset.theme === 'dark'`, 5000))) throw new Error('主题没切到 方案二 · 深色');
     await ev(`document.querySelector('.show-all')?.click()`); await sleep(800);
-    const look = await ev(`({ skin: document.documentElement.dataset.skin, theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })`);
-    log('  two/dark:', JSON.stringify(look));
-    await homeShot('08-skin-two-dark.png', '首页·方案二皮肤 + 深色外观');
-    await seg('皮肤', '方案一'); await seg('外观', '浅色');   // 还原：后面工作台的图和旧图同一套默认皮肤
+    const lookNow = await ev(`({ skin: document.documentElement.dataset.skin, theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })`);
+    log('  two/dark:', JSON.stringify(lookNow));
+    await homeShot('08-skin-two-dark.png', '首页·方案二 · 深色');
+    await look('方案一 · 浅色');   // 还原：后面工作台的图和旧图同一套默认主题
     await wait(`document.documentElement.dataset.skin === 'one' && document.documentElement.dataset.theme === 'light'`, 5000);
   });
 

@@ -229,23 +229,42 @@ a { color: var(--arch); text-decoration: none; }
 .show-all { display: block; margin: 14px auto 0; font-size: 14px; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
 .show-all:hover { color: var(--ink); }
 
-/* ---------- 皮肤 / 外观切换（首页 hero 下） ---------- */
-/* 分段控件：皮肤（方案一/方案二）与外观（浅色/深色）各一组，互不依赖，各自是 radiogroup。
-   基础样式在前，主题切换里的覆盖在后（同特异性靠顺序取胜，所以顺序不能反）。 */
+/* ---------- 分段控件（预览宽度的 手机/桌面 等）+ 主题菜单 ---------- */
+/* .seg 是通用分段控件；现在只有预览宽度在用（主题切换已改成下面的下拉菜单）。
+   基础样式在前，页面里的覆盖在后（同特异性靠顺序取胜，所以顺序不能反）。 */
 .seg { display: inline-flex; align-items: center; background: var(--panel-2); border-radius: var(--radius); padding: 2px; }
 .seg button { height: 22px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 11px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 5px; }
 .seg button:hover:not(.on) { background: var(--hover); color: var(--ink); }
 .seg button.on { background: var(--panel-3); color: var(--ink); box-shadow: var(--lift-shadow); font-weight: 500; }
 .seg .seg-label { font-size: 12px; color: var(--ink-3); margin: 0 6px 0 4px; }
 .seg .swatch { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-strong); flex-shrink: 0; }
-.theme-switch { display: inline-flex; align-items: center; gap: 18px; margin-top: 14px; flex-wrap: wrap; justify-content: center; }
-.theme-switch .seg { background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.theme-switch .seg button { height: 24px; padding: 0 10px; }
-.theme-switch .seg button.on { background: var(--ink); color: var(--fg-inverse); box-shadow: none; }
-/* 工作台顶栏里的紧凑版：不带文字标签、贴着按钮高度，不抢"发布"的视线。 */
-.theme-switch.compact { margin-top: 0; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
-.theme-switch.compact .seg { border: 0; box-shadow: none; }
-.theme-switch.compact .seg button { height: 22px; padding: 0 7px; }
+
+/* 主题菜单：一个「主题」按钮 + 下拉四个组合。首页 hero 里居中，工作台顶栏里是紧凑版靠右。 */
+.theme-switch { position: relative; display: inline-flex; margin-top: 14px; }
+.theme-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink-2); font-size: 13px; box-shadow: var(--shadow); }
+.theme-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+.theme-btn[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-3); }
+.theme-btn-caret { color: var(--ink-3); font-size: 11px; }
+.theme-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: 172px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: var(--modal-shadow); z-index: 20; }
+.theme-option { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--ink-2); text-align: left; font-size: 13px; }
+.theme-option:hover, .theme-option:focus-visible { background: var(--hover); color: var(--ink); }
+.theme-option.on { color: var(--ink); font-weight: 500; }
+.theme-option-name { flex: 1; }
+.theme-option-check { width: 14px; color: var(--accent); font-size: 12px; text-align: center; }
+/* 色样 = 三段小圆（底 / 墨 / 强调）。难点：色样要预览的是"那个组合"，而页面此刻可能是另外三套之一，不能引用当前页面的 --bg/--ink/--accent（四个会长得一样）。
+   也不把四个组合的取值再抄一份（令牌表里已有，抄第二份就会漂移）。做法：色样元素自己带上 data-skin / data-theme（见 ThemeSwitch.tsx），
+   于是它直接命中文件顶部对应的令牌块，元素上解析出的 --bg/--ink/--accent 就是那个组合的。加第五套皮肤时色样自动跟上，这里不用改。 */
+.theme-swatch { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; border: 1px solid var(--line-strong);
+  background: linear-gradient(135deg, var(--bg) 0 50%, var(--ink) 50% 75%, var(--accent) 75% 100%); }
+/* 工作台顶栏里的紧凑版：和旁边的「发布」(.btn-primary) 用完全相同的纵向盒子——不写死高度、继承 body 的 14px/1.5 行盒、
+   同样的 8px 内边距；边框归零改用 inset 描边（不占布局），圆角同 .btn-primary。
+   实测踩过的坑：写死高度 / 带实边框 / 覆盖成 13px，三者任一都会让两颗按钮差 1~4px，顶栏里一眼就能看出不齐。
+   菜单靠右对齐（按钮在顶栏最右，菜单左对齐会伸出屏幕外）。 */
+.theme-switch.compact { margin-top: 0; }
+.theme-switch.compact .theme-btn { height: auto; padding: 8px 13px; font-size: inherit; border-width: 0; border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--line); }
+.theme-switch.compact .theme-btn:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.theme-switch.compact .theme-btn[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--ink-3); }
+.theme-switch.compact .theme-menu { left: auto; right: 0; }
 .topbar-actions .theme-switch.compact { margin-right: 4px; }
 
 /* ---------- 工作台 ---------- */

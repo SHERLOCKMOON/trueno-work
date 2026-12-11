@@ -38,8 +38,8 @@
 | `web/hooks.ts` | `useProject`：SSE 事件的归约器，前端唯一状态源（竞速事件按 lane 分流到 `live.race`） | `useProject` `Activity` `LiveTurn` | `api` |
 | `web/api.ts` | `/api` 调用封装 + SSE 读取（`run` 与 `race` 共用同一个流读取器，只差路径） | `api` | — |
 | `web/locate.ts` | **选中元素 → 源码行**的纯函数：解析 `cssPath`、扫 `index.html` 开标签、打分裁决；不调模型、不读 DOM | `locateElement` `describeLocation` `Location` `Picked` | — |
-| `web/theme.ts` | 皮肤/外观运行时：`<html>` 属性是唯一事实源，localStorage 只负责"刷新后还记得" | `useTheme` `setSkin` `setTheme` `getSkin` `getTheme` | react |
-| `web/components/*` | `ChatPanel` 对话与活动卡（含竞速开关与定位 chip）、`PreviewPane` 预览与选元素（`compact` 模式给竞速复用）、`RacePanel` 竞速 A\|B 并排对比、`CodeView` **在线编辑器**（含跳行高亮）、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布（含「下载 HTML」）、`ThemeSwitch` 皮肤/外观切换 | — | — |
+| `web/theme.ts` | 皮肤/外观运行时：`<html>` 属性是唯一事实源，localStorage 只负责"刷新后还记得" | `useTheme` `setSkin` `setTheme` `setLook`（皮肤+明暗一起换、只通知一次）`getSkin` `getTheme` | react |
+| `web/components/*` | `ChatPanel` 对话与活动卡（含竞速开关与定位 chip）、`PreviewPane` 预览与选元素（`compact` 模式给竞速复用）、`RacePanel` 竞速 A\|B 并排对比、`CodeView` **在线编辑器**（含跳行高亮）、`AssetsView` 素材、`VersionList` 版本、`ProjectList` 首页、`PublishDialog` 发布（含「下载 HTML」）、`ThemeSwitch` 「主题」下拉（一个按钮，四组合 menuitemradio 任选；`compact` 给顶栏） | — | — |
 
 **阅读顺序**：`index.mjs` → `routes.mjs` 的 `POST /projects/:id/run` → `kernel.mjs` 的 `runTurn` → `intent.mjs` → `validate.mjs` → `db.mjs`。这条线走完，系统的主干就全看过了。
 
@@ -270,8 +270,8 @@ Vite + React 19 + TypeScript 的单页应用，hash 路由：`#/` 项目列表�
 
 ```
 App
-├─ 顶栏：品牌 · 状态灯 · 皮肤/外观切换（紧凑） · 发布按钮
-├─ ProjectList（#/） 首页：品牌 hero + 皮肤/外观切换 · 新建表单 · showcase · 项目列表
+├─ 顶栏：品牌 · 状态灯 ·「主题」下拉（紧凑） · 发布按钮
+├─ ProjectList（#/） 首页：品牌 hero +「主题」下拉 · 新建表单 · showcase · 项目列表
 └─ Workbench（key = 项目 id，#/p/<id>）
    ├─ ChatPanel        对话：消息气泡、活动卡、思考流、输入框（含「竞速」开关、选中元素的定位 chip）
    ├─ Stage（右栏）    预览 / 代码 / 素材 三个视图；项目竞速过之后多一个「竞速 A|B」tab
@@ -408,6 +408,9 @@ App
 | 组件只引用令牌；`#fff` 在深色底上一律换成 `--fg-inverse` | 第二道闸：字面颜色扫描 | 实测过：`code-editor.css` 用了四个从未定义的令牌（`--hover --line-strong --panel-2 --radius-pill`），**静默回退**到浏览器默认——没人发现 |
 | 白底保留项要写理由 | 注释 `白底保留项：…` 放在规则上一行，覆盖到空行为止 | 生成应用的画布恒为浅色，不随皮肤变暗——这是有意的，得留下为什么 |
 | 运行时事实源是 `<html data-skin data-theme>` | `web/theme.ts`，`useSyncExternalStore` | 首屏脚本、多标签页都可能改属性；让 React 跟着属性走，而不是属性跟着 React 走 |
+| 切换入口是**一个「主题」下拉**，四组合平铺任选（不是"先选皮肤再选明暗"两步） | `web/components/ThemeSwitch.tsx`：`role=menu` + 4 个 `menuitemradio`；`theme.ts` 加 `setLook(skin, theme)` | 用户明确要的。四组合本身就是用户心里的四个"主题"，两步选会多一次点击、还可能落在没见过的中间态。`setLook` 两个属性都写完再通知监听器**一次**——连调两次 `apply` 会先广播"新皮肤 + 旧明暗"的半成品，订阅方闪一帧两套令牌混搭。**没有**第三个存储键（如 `atoms:look`）：老用户手里只有两个旧键，多一个键就得定义谁优先 |
+| 色样的颜色不抄令牌值：色样元素自带 `data-skin`/`data-theme` | `.theme-swatch[data-skin][data-theme]`，样式只用 `var(--bg/--ink/--accent)` | 色样要预览的是"那个组合"，页面此刻可能是另一个——不能引用页面的当前值。因为 `[data-skin]`/`[data-theme]` 选择器只出现在顶部四个令牌块里，色样元素直接命中对应块，令牌自动解析成那个组合的值。加第五套皮肤时色样零改动；也不进字面颜色扫描的白名单 |
+| 顶栏紧凑版按钮不写死高度、不带实边框、字号继承 | `.theme-switch.compact .theme-btn` | 要和旁边「发布」(`.btn-primary`：14px 继承、8px 内边距、无边框) 等高。实测写死 34 / 带 1px 实边框 / 覆盖成 13px 三者任一都会差 1~4px，顶栏里一眼看出不齐；改成同盒子后 37px = 37px |
 | 首屏脚本内联在 `<head>`，样式表之前 | `web/index.html` | 否则深色用户先看到一帧白底 |
 | 每个组合 `color-scheme` 各自声明 | 令牌块 | 滚动条、表单控件、`::selection` 跟系统语义走 |
 | 生成出来的应用**永远浅色** `#f6f7fb` | `routes.mjs` 的 `renderApp` | 产物不是平台的一部分；皮肤只管平台 |

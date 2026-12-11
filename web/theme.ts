@@ -31,14 +31,28 @@ export const getSkin = (): Skin => current('skin', SKINS) as Skin;
 export const getTheme = (): Theme => current('theme', THEMES) as Theme;
 
 const listeners = new Set<() => void>();
-function apply(key: string, attr: string, value: string) {
+function persist(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* 存不进去也照常切换，只是刷新后不记住 */ }
+}
+function apply(key: string, attr: string, value: string) {
+  persist(key, value);
   document.documentElement.setAttribute(attr, value);
   listeners.forEach((l) => l());
 }
 
 export function setSkin(skin: Skin) { apply(SKIN_KEY, 'data-skin', skin); }
 export function setTheme(theme: Theme) { apply(THEME_KEY, 'data-theme', theme); }
+// 皮肤 + 明暗一起换（「主题」菜单的四个组合各是一条）。
+// 为什么不连调两次 apply：那样监听器会被通知两次，第一次通知时是"新皮肤 + 旧明暗"的半成品状态，
+// 订阅方按快照重渲染就会闪一下两套令牌混搭的样子。两个属性都写完再通知一次。
+// 存储键不合并成第三个键（如 atoms:look）：老用户手里只有两个旧键，多一个键就得定义谁优先，徒增一种漂移。
+export function setLook(skin: Skin, theme: Theme) {
+  persist(SKIN_KEY, skin);
+  persist(THEME_KEY, theme);
+  document.documentElement.setAttribute('data-skin', skin);
+  document.documentElement.setAttribute('data-theme', theme);
+  listeners.forEach((l) => l());
+}
 export function toggleTheme() { setTheme(getTheme() === 'dark' ? 'light' : 'dark'); }
 
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
