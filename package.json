@@ -41,6 +41,9 @@
     "e2e:stop": "node scripts/e2e-stop.mjs",
     "probe:gate-stop": "node --no-warnings=ExperimentalWarning scripts/probe-gate-stop.mjs",
     "mutate:gate-stop": "node --no-warnings=ExperimentalWarning scripts/mutate-gate-stop.mjs",
+    "probe:gate-chat": "node --env-file=.env --no-warnings=ExperimentalWarning scripts/probe-gate-chat.mjs",
+    "mutate:gate-chat": "node --no-warnings=ExperimentalWarning scripts/mutate-gate-chat.mjs",
+    "e2e:gate-chat": "node --no-warnings=ExperimentalWarning scripts/probe-gate-chat-e2e.mjs",
     "test:strip": "node scripts/test-strip-strings.mjs"
   },
   "dependencies": {
