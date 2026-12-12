@@ -14,7 +14,7 @@
 
 ---
 
-## 二、实测证据（线上 `e260491`）
+## 二、实测证据（线上 `ae3b42f`）
 
 ### 2.1 边界判定不一致
 
@@ -197,7 +197,7 @@ const TRIVIAL_RE = /^[\s\.,，。!！?？~～、]*$|^(嗯+|哦+|啊+|好+的?|�
 - [x] `npm run check` 通过 —— `check-syntax` 全过 · `test-strip-strings` 10/10 · `check-tools` OK
 - [x] `npm run probe:gate` 通过（**原有 19 项不能退化**） —— 19/0 fail
 - [x] 变异测试通过（确认新增测试真的能抓到缺陷） —— `mutate:gate-chat` 3/3：M1 退回旧 prompt → 红 2–3 条；M2 / M3 各删一半 → 不红（两半互为冗余）；复原后 `bytes=17837`
-- [x] 线上实测：在 `http://47.243.179.110:8787` 输入「做一个AI聊天工具」，能正常生成 —— 线上 `75995ac`，`e2e:gate-chat` 14 pass / 0 fail（首轮 68.5s：门卫放行 → 调工具 → 落版本 → 文件是聊天界面 → 总结含说明 → 临时项目已删）。回滚点 `e260491`（`/opt/atoms/.rollback-point`）
+- [x] 线上实测：在 `http://47.243.179.110:8787` 输入「做一个AI聊天工具」，能正常生成 —— 线上 `9479302`，`e2e:gate-chat` 14 pass / 0 fail（首轮 68.5s：门卫放行 → 调工具 → 落版本 → 文件是聊天界面 → 总结含说明 → 临时项目已删）。回滚点 `ae3b42f`（`/opt/atoms/.rollback-point`）
 
 以上勾选依据 2026-12-11 的实际运行；逐套件数字见 README 验证记录，处理说明见 §九。
 
@@ -226,8 +226,8 @@ curl -s localhost:8787/api/health
 | 项 | 值 |
 |---|---|
 | 线上地址 | `http://47.243.179.110:8787` |
-| 当前版本 | `e260491` |
-| 回滚点 | `bb0c2d3`（已存在 `/opt/atoms/.rollback-point`） |
+| 当前版本 | `ae3b42f` |
+| 回滚点 | `acfa311`（已存在 `/opt/atoms/.rollback-point`） |
 | 服务器登录 | `ssh atoms`（root） |
 | 仓库 | https://github.com/SHERLOCKMOON/trueno-work（public） |
 

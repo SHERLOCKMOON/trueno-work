@@ -13,7 +13,7 @@
 | pi（Earendil） | 极简可扩展 agent harness，"skips features like sub-agents and plan mode"；官方无 Web UI，只有 npm 库与 CLI/RPC/SDK | [pi.dev](https://pi.dev/)、[coding-agent README](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/README.md) |
 | DSH（DeepSeek Harness） | MIT 开源"一切皆插件"编码工作台；`npx @deepseek-ai/dsh web` 起 Web UI | [deepseek.com/harness](https://www.deepseek.com/harness/en/) |
 
-## 2. 功能矩阵（本项目 = `1951b76` 时点）
+## 2. 功能矩阵（本项目 = `c2960b1` 时点）
 
 | # | 能力 | 本项目 | Atoms | v0 | Lovable | pi | DSH |
 |---|---|---|---|---|---|---|---|
@@ -45,7 +45,7 @@
 | C22b | 插件 / 扩展 | ❌ | ❌ | ⚠️ | ✅ | ✅ | ✅ 市场 |
 | C23 | 调度 / 后台任务 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 
-## 3. 本项目现状证据（按标识符，`1951b76`；不写行号——`kernel.mjs` / `routes.mjs` 改动频繁，行号一改就错）
+## 3. 本项目现状证据（按标识符，`c2960b1`；不写行号——`kernel.mjs` / `routes.mjs` 改动频繁，行号一改就错）
 
 - C1/C10：`server/kernel.mjs` 的 `AGENT_TOOLS` / `createAgentSession` + `tools` / 事件监听；`server/routes.mjs` 的 `run` 路由（SSE）
 - C2/C14：`web/components/PreviewPane.tsx`（srcdoc iframe + 桌面/手机）
@@ -75,9 +75,9 @@
 
 | 类 | 缺口 | 处置 |
 |---|---|---|
-| 已做（2026-12-10 凌晨） | 在线改代码并存为新版本（C5）；简单修改不必走完整五步（build/edit）；两套皮肤 × 明暗；发布页署名（C7） | `6407507` / `e2e76e6` / `6b74008`；ARCHITECTURE §11.1–11.4 |
-| 已做（2026-12-10 夜间） | 竞速 A\|B 并行生成与采用（C15 的 Race 部分）；选中元素 → 源码行定位（C4）；下载单文件 HTML（C18 的导出部分）；测试共用 CDP 传输层；停止 = 服务端真取消；空产出一轮有明确反馈 | `6b1747f` / `7d0ba7f` / `c788211` / `7d4c94d`；`probe:race` 17 · `e2e:race` 33 · `e2e:race-ui` 47 · `test:locate` 17 · `e2e:locate` 24 · `probe:export` 18 |
-| 已做（2026-12-10 深夜 → 12-11） | 工程 ZIP 导出 + 代码视图文件树（C18 的下载部分）；门卫阶段停止 = 真取消（停止语义的收尾） | `c07778e` / 门卫修复见提交记录；`probe:zip` 22 · `mutate:zip` 7 · `probe:tree` 20 · `mutate:tree` 5 · `e2e:stop` 45（两阶段）· `probe:gate-stop` 7 · `mutate:gate-stop` 4 |
+| 已做（2026-12-10 凌晨） | 在线改代码并存为新版本（C5）；简单修改不必走完整五步（build/edit）；两套皮肤 × 明暗；发布页署名（C7） | `f15b4e3` / `31006ae` / `0551b8a`；ARCHITECTURE §11.1–11.4 |
+| 已做（2026-12-10 夜间） | 竞速 A\|B 并行生成与采用（C15 的 Race 部分）；选中元素 → 源码行定位（C4）；下载单文件 HTML（C18 的导出部分）；测试共用 CDP 传输层；停止 = 服务端真取消；空产出一轮有明确反馈 | `3478778` / `3cb3ef6` / `e1c9d1d` / `3fb5f9e`；`probe:race` 17 · `e2e:race` 33 · `e2e:race-ui` 47 · `test:locate` 17 · `e2e:locate` 24 · `probe:export` 18 |
+| 已做（2026-12-10 深夜 → 12-11） | 工程 ZIP 导出 + 代码视图文件树（C18 的下载部分）；门卫阶段停止 = 真取消（停止语义的收尾） | `a3f42d7` / 门卫修复见提交记录；`probe:zip` 22 · `mutate:zip` 7 · `probe:tree` 20 · `mutate:tree` 5 · `e2e:stop` 45（两阶段）· `probe:gate-stop` 7 · `mutate:gate-stop` 4 |
 | 仍缺 | 模型选择 / 多模型竞速（C15 的另一半）：两条 lane 现在同为 DeepSeek | 等网关侧有第二个稳定模型；`resolveProvider` 加第二个 provider 即可，lane 结构不用改 |
 | 候补（没做完就留到之后） | 生成应用的服务端数据 API | 要改产物模型（现在只有 KV 桥）。（ZIP 导出已做完：不压缩的 zip 不需要新依赖，见 ARCHITECTURE §11.17） |
 | 明确不做（定位决定） | 账号/协作/组织（G7）、后端/DB/鉴权/支付生成（G4）、Bash/终端（G9）、插件市场与调度（G8） | 写进否决理由 |

@@ -362,7 +362,7 @@ router.post('/projects/:id/run', async (req, res) => {
     if (result.aborted) {
       // 用户点了停止（或页面关了）：服务端真的打断了 agent，这一轮的产出**不落版本**。
       // 写到一半的文件留在本轮的临时工作区里，下一轮会从当前版本重新铺一遍，不会被带进去。
-      // 仍落一条消息：否则用户刷新后又回到"发了一句话、什么都没发生"（c788211 修掉的那类静默失败）。
+      // 仍落一条消息：否则用户刷新后又回到"发了一句话、什么都没发生"（e1c9d1d 修掉的那类静默失败）。
       await persistStopped(p.id);
     } else if (result.files && Object.keys(result.files).length) {
       const v = await db.addVersion({
