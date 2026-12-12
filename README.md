@@ -5,7 +5,7 @@
 > 生成的小应用有真实的持久化（localStorage 桥接到服务端 SQLite），刷新 / 换设备不丢数据。
 > 对标 Atoms（笔试题面称 "Atoms Demo"，平台名定为 TruenoWork）。
 
-- 公开 Demo：部署后填 `http://<server-ip>:8787`（未部署前请按第 1 节本机运行；`docker-compose.local.yml` 可起一个 `:8788` 验收实例）
+- 公开 Demo：`http://47.243.179.110:8787`（本机运行见第 1 节；`docker-compose.local.yml` 可起一个 `:8788` 验收实例）
 - 仓库：`trueno_work/`（本目录）
 - 架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（系统怎么工作、为什么这样设计）；对标底稿：[docs/BENCHMARK.md](docs/BENCHMARK.md)
 
@@ -88,8 +88,8 @@ npm run e2e:theme            # 22 项：真浏览器「主题」下拉——四�
 npm run probe:publish        # 24 项：公开页署名条契约（在 /view 上、不在预览上、404 带品牌、?n= 钉旧版）——纯 REST 不调模型
 npm run e2e:credit           # 15 项：真 Chrome + 敌意全局 CSS，证明署名条宿主没被藏、字色没被置透明、手机视口不溢出
 npm run scan:secrets         # 推送前闸门：扫 git 全历史 + 工作区 + dist，确认 .env 里的 key 没进任何会被推送的字节
-node scripts/shoot-docs.mjs  # 重截 docs/screens/*.png（笔试文档 §4.0 的 7 张图）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
-node scripts/shoot-docs-v2.mjs  # 重截 docs/screens/*.png 全部 13 张（笔试文档 §4 的图）：每个工作流建临时项目、真跑 agent、结束即删；逐张检查 PNG 头与尺寸并打印判定表。ONLY=<正则> 只跑匹配的工作流
+node scripts/shoot-docs.mjs  # 生成 docs/screens/*.png（界面截图，不入库）：真跑 agent，建临时项目，结束时删；素材图要求那一版真有 assets/*.svg 且视图渲染出卡片，设计图要求页面出现「设计师」卡，否则报错
+node scripts/shoot-docs-v2.mjs  # 生成 docs/screens/*.png 全部 13 张（不入库）：每个工作流建临时项目、真跑 agent、结束即删；逐张检查 PNG 头与尺寸并打印判定表。ONLY=<正则> 只跑匹配的工作流
 ```
 
 ## 2. 它能做什么（已验证的能力）
@@ -202,7 +202,7 @@ scripts/
   probe-restart.mjs                                                              重启归零探针（7 项；独立数据目录 + 独立端口 :8792 的子进程实例）
   test-locate.mjs        元素 → 源码行定位的纯函数单测（17 项）
   e2e-race.mjs           竞速 REST 端到端（33 项，真调模型）
-  shoot-docs.mjs         笔试文档截图：真跑 agent，建临时项目，结束时删
+  shoot-docs.mjs         界面截图（真跑 agent，建临时项目，结束时删；产物 docs/screens/*.png 不入库）
   build.mjs              vite 构建包装：TEMP 指到项目内 + 成功后才清旧 hash（vite 失败不会把线上首页打成 500）
   deploy.mjs             本机侧部署：闸门 → tar → scp(.env 单独) → ssh 调 deploy-remote.sh → 公网验证
   deploy-remote.sh       远端侧：探 docker → compose 或裸 node，原子换目录，等 health
@@ -214,8 +214,8 @@ Dockerfile / docker-compose.yml   容器化部署用；docker-compose.local.yml 
 ## 6. 当前进度与已知缺口
 
 **完成**：核心链路（生成 / 预览 / 多轮 / 版本 / 发布 / 持久化）全部可用。最新全量回归见下方「验证记录（2026-12-11，全量回归 29 个套件）」。
-**意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20（当时 20 项，现为 24 项，见下方最新记录）· `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见笔试文档 §4.2 / §4.3。
-**工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在笔试文档 §4.3「踩过的坑」。
+**意图门卫 + 五个角色（含设计师模式）+ 工具边界能力探针**：提交 `75a6d16`。探针：`probe:intent` 20/20（当时 20 项，现为 24 项，见下方最新记录）· `probe:gate` 19/19 · `probe:tools` 29/29。门卫的两个 fail-closed 决定和"声明 ≠ 能力"的教训见 [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md) §1 / §2。
+**工作台三视图（预览 / 代码 / 素材）+ SVG 素材链路 + 工具白名单修复**：见 §2 表「工作台三视图」「SVG 素材链路」「安全边界」三行；两个根因的完整复盘在 [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md) §2「踩过的坑」。
 **扩展能力（≥1 项）**：版本回溯 + 公开页分享（见上表）。
 **可视化选取**：已完成（见 §2 表），提交 `8e81720`。
 **思考流 + Markdown + 架构审查卡**：提交 `36f34f5`。

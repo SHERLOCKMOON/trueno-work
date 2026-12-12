@@ -68,7 +68,7 @@ console.log(`http://${pubHost}:8787/api/health →`, JSON.stringify(ok));
 if (ok.status === 200 && ok.body?.ok) {
   const home = await fetch(`http://${pubHost}:8787/`, { signal: AbortSignal.timeout(10000) }).then((r) => r.status).catch(() => 0);
   console.log(`http://${pubHost}:8787/ → HTTP ${home}`);
-  console.log(`\n✅ 公网可访问：http://${pubHost}:8787  —— 把这个填进 docs/笔试-Atoms-Demo-***REMOVED***.md 第 4 节`);
+  console.log(`\n✅ 公网可访问：http://${pubHost}:8787`);
 } else {
   console.log(`\n⚠️  本机 localhost 通了但公网不通 → 九成是阿里云「防火墙」没放行 TCP 8787（轻量服务器默认只开 22/80/443）。控制台 → 实例 → 防火墙 → 添加规则 → TCP 8787 / 0.0.0.0/0。`);
   process.exit(3);
