@@ -7,5 +7,5 @@ export const TAGLINE = '说一句，应用就出来了';
 export const FOOTER = {
   line: `© ${new Date().getFullYear()} TruenoWork · 用一句话描述，得到能用的应用`,
   // 置空字符串时 footer 不渲染链接
-  repoUrl: 'https://gitee.com/monthly_cutoff/trueno_work',
+  repoUrl: 'https://github.com/SHERLOCKMOON/trueno-work',
 };
